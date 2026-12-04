@@ -557,7 +557,7 @@
     const t = todayIso();
     const todo = all.filter((p) => p.statut === "a_recuperer" && !p.archivee && recupDate(p) && recupDate(p) <= t)
       .sort((a, b) => recupDate(a) < recupDate(b) ? -1 : 1);
-    const done = all.filter((p) => p.statut === "recupere" && p.statut_at && isoLocal(new Date(p.statut_at)) === t);
+    const done = all.filter((p) => p.statut === "recupere" && recupDate(p) === t);
     const later = all.filter((p) => p.statut === "a_recuperer" && !p.archivee && recupDate(p) > t).length;
     app.innerHTML = topbar("À récupérer aujourd'hui", { action: "Scanner" }) +
       `<main>
@@ -1135,6 +1135,7 @@
             </div>
             ${prestaBadge(p.statut, p)}
           </div>
+          ${p.statut === "recupere" && p.date_recup ? `<div class="sub" style="margin-top:8px"><b>Récupérée le ${esc(dfr(recupDate(p)))}</b></div>` : ""}
           ${p.statut === "a_recuperer" ? `<div class="sub" style="margin-top:8px"><b>Récupération prévue : ${esc(dfr(recupDate(p)))}</b>${recupDate(p) < todayIso() ? ' <span class="badge red">en retard</span>' : ""}${p.date_recup_motif ? " · " + esc(p.date_recup_motif) : ""}</div>` : ""}
           ${p.notes ? `<div class="divider"></div><div class="sub">${esc(p.notes)}</div>` : ""}
           ${p.recap_envoye_at ? `<div class="badge" style="margin-top:10px;background:var(--green-soft, #e6f1e3);color:var(--green-d, #1f5c2a)">✉️ Récap écart envoyé le ${dfr(String(p.recap_envoye_at).slice(0,10))}</div>` : ""}
@@ -1702,6 +1703,11 @@
     const perteByType = {};
     (factRes.data || []).forEach((f) => (perteByType[f.type_id] = (perteByType[f.type_id] || 0) + f.quantite));
     const dejaValide = p.statut === "recupere" || p.statut === "livre";
+    // Date effective de récupération : par défaut aujourd'hui ; si la presta est en retard,
+    // on propose le jour prévu (oubli de marquage) ; en correction, la date déjà saisie.
+    const prevue = recupDate(p), auj = todayIso();
+    const enRetard = !dejaValide && prevue && prevue < auj;
+    const recDefault = dejaValide ? (prevue || auj) : (enRetard ? prevue : auj);
     // Vignettes photo du matériel
     const typePhoto = {};
     (await db.types()).forEach((t) => (typePhoto[t.id] = t.photo_url));
@@ -1732,6 +1738,12 @@
           : `<div class="sub" style="margin-bottom:8px">${dejaValide ? "<b>Correction :</b> ajuste les quantités si un livreur s'est trompé, puis revalide. " : ""}Pointe chaque ligne : par défaut tout est récupéré. Indique le nombre « Non récupéré » le cas échéant — il sera facturé au client.</div>
              <button class="btn sec block" id="tout" style="margin-bottom:10px">✅ Tout récupéré, rien à signaler</button>
              ${lignes.map(line).join("")}`}
+
+        <div class="card">
+          <label style="margin-top:0">Récupérée le</label>
+          <input id="rec-date" type="date" value="${recDefault}" min="${esc((p.date_presta || "").slice(0, 10))}" max="${todayIso()}" />
+          ${enRetard ? `<div class="sub" style="margin-top:6px">Récupération prévue le <b>${esc(dfr(prevue))}</b>. Si elle a été faite un jour précédent sans être marquée, indique ce jour-là.</div>` : ""}
+        </div>
 
         <div class="section-title">Un mot pour la logistique</div>
         ${commentCardHtml("récupération")}
@@ -1794,6 +1806,8 @@
           manquantsTxt.push(`- ${d.nom} : ${d.nonrec} non récupéré(s) (${eur(d.nonrec * d.prix)})`);
         }
       });
+      const recDate = $("#rec-date").value || todayIso();
+      if (recDate > todayIso()) return toast("La date de récupération ne peut pas être dans le futur", "err");
       $("#valider").disabled = true;
 
       // REMPLACEMENT idempotent : on efface d'abord les retours et les pertes déjà
@@ -1812,7 +1826,8 @@
         const { error } = await sb.from("facturations").insert(facts);
         if (error) { $("#valider").disabled = false; return toast("Récup ok mais facturation : " + error.message, "err"); }
       }
-      await sb.from("prestations").update({ statut: "recupere" }).eq("id", id);
+      // date_recup = date EFFECTIVE de récupération (remplace la date prévue -> plus de « en retard »)
+      await sb.from("prestations").update({ statut: "recupere", date_recup: recDate }).eq("id", id);
       // Auto-archivage si rien à facturer ; sinon on la ré-affiche dans « Écarts à traiter »
       const archived = await maybeAutoArchive(id);
       if (!archived) await sb.from("prestations").update({ archivee: false }).eq("id", id);
