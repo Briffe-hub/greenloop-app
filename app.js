@@ -274,10 +274,30 @@
   // ---- Dates locales (pas d'UTC : on raisonne en jours de Paris) ----
   const isoLocal = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
   const todayIso = () => isoLocal(new Date());
-  // Prochain jour ouvré (lun-ven) après la date donnée : vendredi -> lundi
+  // Jours fériés français (métropole) d'une année : dates fixes + fêtes mobiles liées à Pâques
+  const feriesCache = {};
+  const joursFeries = (y) => {
+    if (feriesCache[y]) return feriesCache[y];
+    // Dimanche de Pâques (algorithme de Meeus/Jones/Butcher)
+    const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4,
+      f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30,
+      i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451),
+      mois = Math.floor((h + l - 7 * m + 114) / 31), jour = ((h + l - 7 * m + 114) % 31) + 1;
+    const paques = new Date(y, mois - 1, jour);
+    const plus = (n) => { const x = new Date(paques); x.setDate(x.getDate() + n); return isoLocal(x); };
+    feriesCache[y] = new Set([
+      `${y}-01-01`, `${y}-05-01`, `${y}-05-08`, `${y}-07-14`, `${y}-08-15`, `${y}-11-01`, `${y}-11-11`, `${y}-12-25`,
+      plus(1),   // lundi de Pâques
+      plus(39),  // Ascension
+      plus(50),  // lundi de Pentecôte
+    ]);
+    return feriesCache[y];
+  };
+  const isOuvre = (d) => d.getDay() !== 0 && d.getDay() !== 6 && !joursFeries(d.getFullYear()).has(isoLocal(d));
+  // Prochain jour ouvré après la date donnée (week-ends et jours fériés exclus) : vendredi -> lundi
   const nextWorkday = (from) => {
     const d = from ? new Date(from + "T00:00:00") : new Date();
-    do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+    do { d.setDate(d.getDate() + 1); } while (!isOuvre(d));
     return isoLocal(d);
   };
   const recupDate = (p) => (p.date_recup || p.date_presta || "").slice(0, 10);
