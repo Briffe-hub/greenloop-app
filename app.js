@@ -949,13 +949,30 @@
       wf.innerHTML =
         `<div class="card"><div class="sub">🚚 En route vers le client (${totalSortie} pièce(s)).</div></div>` +
         `<button class="btn block" id="wf-livre" style="padding:18px">✅ Confirmer la livraison<br><small style="font-weight:500">Le matériel est déposé chez le client</small></button>`;
-      $("#wf-livre").onclick = () => setStatut("a_recuperer", "Livraison confirmée ✔");
-    } else if (p.statut === "a_recuperer") {
+      // Client FIXE : le matériel reste chez lui -> « Livré » est l'état final (le solde
+      // détenu se suit sur sa fiche client). Ponctuel : on attend la récupération.
+      $("#wf-livre").onclick = fixe
+        ? async () => {
+            const { error } = await sb.from("prestations").update({ statut: "livre" }).eq("id", id);
+            if (error) return toast(error.message, "err");
+            const arch = await maybeAutoArchive(id);
+            toast("Livraison confirmée — le matériel reste chez le client" + (arch ? " · archivée" : "") + " ✔", "ok");
+            render();
+          }
+        : () => setStatut("a_recuperer", "Livraison confirmée ✔");
+    } else if (p.statut === "a_recuperer" && !fixe) {
       wf.innerHTML = fixe
         ? bigBtn("📥 Récupérer (livraison client fixe)", "Pointe ce qui est repris ; le reste continue chez le client", "",
             `location.hash='#/prestation/${id}/retour'`)
         : bigBtn("📥 Récupérer le matériel", "Pointe le matériel repris chez le client", "",
             `location.hash='#/prestation/${id}/recuperation'`);
+    } else if (fixe && (p.statut === "livre" || p.statut === "a_recuperer")) {
+      // (a_recuperer = ancien statut posé avant la correction : traité comme livré)
+      wf.innerHTML =
+        `<div class="card" style="text-align:center"><div style="font-size:30px">✅</div><b>Prestation livrée.</b>
+          <div class="sub" style="margin-top:6px">Client fixe : le matériel reste chez le client. Son solde et les retours se gèrent sur <a href="#/client/${p.client_id}">sa fiche client</a>.</div></div>` +
+        bigBtn("📥 Pointer un retour sur cette livraison", "Facultatif : si du matériel est repris maintenant", "sec",
+          `location.hash='#/prestation/${id}/retour'`);
     } else if (p.statut === "recupere" || p.statut === "livre") {
       wf.innerHTML =
         `<div class="card" style="text-align:center"><div style="font-size:30px">✅</div><b>Prestation ${STATUT_LABEL[p.statut].toLowerCase()}.</b>
@@ -1358,13 +1375,14 @@
           nextStatut = p.statut;
         }
       } else {
-        nextStatut = (totalSaisi > 0 || facts.length) ? "recupere" : "a_recuperer";
+        const fixeCli = p.clients && p.clients.type_client === "fixe";
+        nextStatut = fixeCli ? "livre" : ((totalSaisi > 0 || facts.length) ? "recupere" : "a_recuperer");
       }
       const stErr = (await sb.from("prestations").update({ statut: nextStatut }).eq("id", id)).error;
       if (stErr) { $("#valider").disabled = false; return toast("Statut : " + stErr.message, "err"); }
       // Auto-archivage du retour soldé sans rien à facturer ; sinon on la ré-affiche dans « Écarts »
       let archivedRetour = false;
-      if (sens === "retour" && nextStatut === "recupere") {
+      if (sens === "retour" && (nextStatut === "recupere" || nextStatut === "livre")) {
         archivedRetour = await maybeAutoArchive(id);
         if (!archivedRetour) await sb.from("prestations").update({ archivee: false }).eq("id", id);
       }
