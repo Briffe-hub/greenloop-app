@@ -118,7 +118,7 @@
     parcJournal: (tid) => db.q("parc_journal", (q) => q.eq("type_id", tid).order("created_at", { ascending: false })),
     movementsByType: async (tid) => {
       const { data, error } = await sb.from("mouvements")
-        .select("*, prestations(libelle, date_presta, clients(nom))")
+        .select("*, prestations(libelle, reference, date_presta, clients(nom, type_client))")
         .eq("type_id", tid).order("created_at", { ascending: false });
       if (error) throw error;
       return data;
@@ -269,6 +269,15 @@
     sextan: { label: "Sextan", cls: "blue" },
     briffetools: { label: "briffetools", cls: "green" },
   };
+  // Titre affiché d'une prestation : pour un client FIXE, c'est le nom du client
+  // (les libellés Sextan type « Livraison 07/12/2026 » n'apportent rien) ; sinon le libellé.
+  const ptitle = (p, c) => {
+    c = c || (p && p.clients) || null;
+    if (c && c.type_client === "fixe" && c.nom) return c.nom;
+    return (p && (p.libelle || p.reference)) || "Prestation";
+  };
+  const isFixe = (c) => !!(c && c.type_client === "fixe");
+
   const srcBadge = (src, small) => {
     const b = SOURCE_BADGE[src] || { label: "Ajout manuel", cls: "gray" };
     const sz = small ? ' style="font-size:10px;padding:1px 6px"' : "";
@@ -441,10 +450,10 @@
         ${admin ? `<input type="checkbox" class="psel" data-id="${p.id}" onclick="event.stopPropagation()" style="width:22px;height:22px;flex:0 0 auto;margin-right:8px;align-self:center" />` : ""}
         <div class="grow">
           <div class="row between">
-            <h3 class="truncate">${esc(p.libelle || p.reference || "Prestation")}</h3>
+            <h3 class="truncate">${esc(ptitle(p, cli[p.client_id]))}</h3>
             ${prestaBadge(p.statut)}
           </div>
-          <div class="sub">${esc(cli[p.client_id] ? cli[p.client_id].nom : "Client ?")} · ${srcBadge(p.source, true)}</div>
+          <div class="sub">${isFixe(cli[p.client_id]) ? "Client fixe · " + dfr(p.date_presta) : esc(cli[p.client_id] ? cli[p.client_id].nom : "Client ?")} · ${srcBadge(p.source, true)}</div>
           ${tg.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">${tg.map((t) => `<span class="badge green" style="font-size:10px;padding:1px 7px">${esc(t)}</span>`).join("")}</div>` : ""}
         </div>
         <div style="font-size:22px;color:#cbd5c9">›</div>
@@ -585,7 +594,7 @@
           <input type="checkbox" class="asel" data-id="${p.id}" style="width:22px;height:22px;flex:0 0 auto" />
           <div class="tap grow" onclick="location.hash='#/prestation/${p.id}'" style="display:flex;align-items:center;gap:10px">
             <div class="grow">
-              <div class="row between"><h3 class="truncate">${esc(p.libelle || p.reference || "Prestation")}</h3>${prestaBadge(p.statut)}</div>
+              <div class="row between"><h3 class="truncate">${esc(ptitle(p, cli[p.client_id]))}</h3>${prestaBadge(p.statut)}</div>
               <div class="sub">${esc(cli[p.client_id] ? cli[p.client_id].nom : "Client ?")} · ${dfr(p.date_presta)}${p.reference ? " · Réf " + esc(p.reference) : ""}</div>
             </div>
             <div style="font-size:22px;color:#cbd5c9">›</div>
@@ -686,7 +695,7 @@
       const sent = !!p.recap_envoye_at;
       return `<div class="card">
         <div class="row between">
-          <div class="grow"><b>${esc(p.libelle || p.reference || "Prestation")}</b>
+          <div class="grow"><b>${esc(ptitle(p, cli[p.client_id]))}</b>
             <div class="sub">${esc(cli[p.client_id] ? cli[p.client_id].nom : "Client ?")} · ${dfr(p.date_presta)}</div></div>
           <span class="badge red">${eur(total)}</span>
         </div>
@@ -740,7 +749,7 @@
             "apikey": CFG.SUPABASE_ANON_KEY,
           },
           body: JSON.stringify({
-            prestation_lib: p.libelle || p.reference || "Prestation",
+            prestation_lib: ptitle(p, cli[p.client_id]),
             client_nom: cli[p.client_id] ? cli[p.client_id].nom : "",
             date_presta: p.date_presta || "",
             reference: p.reference || "",
@@ -889,7 +898,7 @@
     const totalManq = bilan.reduce((s, b) => s + b.q_manquant, 0);
 
     app.innerHTML =
-      topbar(p.libelle || "Prestation", { back: "prestations" }) +
+      topbar(ptitle(p), { back: "prestations" }) +
       `<main>
         <div class="card">
           <div class="row between">
@@ -1125,7 +1134,7 @@
       </div>`;
 
     app.innerHTML =
-      topbar(label + " · " + (p.libelle || ""), { back: "prestation/" + id }) +
+      topbar(label + " · " + ptitle(p), { back: "prestation/" + id }) +
       `<main>
         <div class="card">
           <div id="scanner-box"></div>
@@ -1449,7 +1458,7 @@
     };
 
     app.innerHTML =
-      topbar((dejaValide ? "Corriger récup · " : "Récupération · ") + (p.libelle || ""), { back: "prestation/" + id }) +
+      topbar((dejaValide ? "Corriger récup · " : "Récupération · ") + ptitle(p), { back: "prestation/" + id }) +
       `<main>
         ${lignes.length === 0
           ? `<div class="card" style="text-align:center"><div style="font-size:30px">✅</div>Rien n'a été sorti sur cette prestation.</div>`
@@ -1574,7 +1583,7 @@
     const totalFact = facts.filter((f) => f.statut !== "annule").reduce((s, f) => s + Number(f.montant), 0);
 
     app.innerHTML =
-      topbar("À facturer · " + (p.libelle || ""), { back: "prestation/" + id }) +
+      topbar("À facturer · " + ptitle(p), { back: "prestation/" + id }) +
       `<main>
         ${(manquants.length === 0 && openFacts.length === 0)
           ? `<div class="card" style="text-align:center"><div style="font-size:34px">✅</div><b>Rien à facturer</b><div class="sub">Tout est réglé sur cette prestation.</div></div>`
@@ -1611,7 +1620,7 @@
       const lignes = manquants.map((b) => `- ${b.type_nom} : ${b.q_manquant} manquant(s) (${eur(b.q_manquant * b.prix_unitaire)})`).join("\n");
       const total = manquants.reduce((s, b) => s + b.q_manquant * b.prix_unitaire, 0);
       const body =
-`Prestation : ${p.libelle || ""}
+`Prestation : ${ptitle(p)}
 Client : ${cli}
 Date : ${dfr(p.date_presta)}
 
@@ -1619,7 +1628,7 @@ Matériel manquant à facturer :
 ${lignes}
 
 Total : ${eur(total)} HT`;
-      openMail(compta, `Manquants à facturer — ${cli} (${p.libelle || ""})`, body);
+      openMail(compta, `Manquants à facturer — ${cli} (${ptitle(p)})`, body);
     };
 
     $$("[data-fact]").forEach((btn) => {
@@ -2015,7 +2024,7 @@ Total : ${eur(total)} HT`;
     };
     const mvtLine = (m) => {
       const cli = m.prestations && m.prestations.clients ? m.prestations.clients.nom : "";
-      const pres = m.prestations ? m.prestations.libelle : "";
+      const pres = m.prestations && !isFixe(m.prestations.clients) ? m.prestations.libelle : "";
       return `<div class="mat-line"><div class="name" style="flex:1">
         <b>${m.sens === "sortie" ? "📤 Sortie" : "📥 Retour"} ${m.quantite}</b>
         <small>${dfrt(m.created_at)}${cli ? " · " + esc(cli) : ""}${pres ? " · " + esc(pres) : ""}</small></div></div>`;
@@ -2601,7 +2610,7 @@ Total : ${eur(total)} HT`;
         }
       </style>`;
     app.innerHTML =
-      topbar("Étiquettes · " + (p.libelle || ""), { back: "prestation/" + id, action: "🖨️ Imprimer" }) +
+      topbar("Étiquettes · " + ptitle(p), { back: "prestation/" + id, action: "🖨️ Imprimer" }) +
       plabelCss +
       `<main>
         <div class="card no-print">
@@ -2857,7 +2866,7 @@ Total : ${eur(total)} HT`;
           },
           body: JSON.stringify({
             prestation_id: p.id,
-            prestation_lib: p.libelle || p.reference || "Prestation",
+            prestation_lib: ptitle(p),
             client_nom: p.clients ? p.clients.nom : "",
             date_presta: p.date_presta || "",
             livreur_nom: (state.profile && state.profile.nom) || state.user.email,
