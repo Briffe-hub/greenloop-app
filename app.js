@@ -202,6 +202,9 @@
         return viewPrestationDetail(id);
       }
       if (head === "scan") return viewScan();
+      if (head === "livrer") return viewJourLivrer();
+      if (head === "recup") return viewJourRecup();
+      if (head === "semaine") return viewSemaine(parts[1]);
       if (head === "nouvelle-presta") return viewPrestaForm();
       if (head === "materiel" && parts.length === 1) return viewMateriel();
       if (head === "ecarts") return viewEcarts();
@@ -223,7 +226,7 @@
       }
       if (head === "parametres") return viewParametres();
       if (head === "compte") return viewCompte();
-      go("prestations");
+      go(isTerrain() ? "livrer" : "prestations");
     } catch (e) {
       console.error(e);
       app.innerHTML = topbar("Erreur") + `<main><div class="card"><p>${esc(e.message || e)}</p></div></main>`;
@@ -260,10 +263,84 @@
     livre: "Livré",
     clos: "Clos",
   };
-  const prestaBadge = (s) => {
+  // Badge de statut ; si la prestation est fournie, on y accole qui a posé ce statut
+  // (« Livré · Témyne R. »), renseigné côté base par le déclencheur de signature.
+  const prestaBadge = (s, p) => {
     const cls = { en_cours: "gray", a_quai: "blue", en_livraison: "amber", a_recuperer: "amber", recupere: "green", livre: "green", clos: "gray" }[s] || "gray";
-    return `<span class="badge ${cls}">${esc(STATUT_LABEL[s] || s)}</span>`;
+    const by = p && p.statut_par && p.statut === s ? " · " + p.statut_par : "";
+    return `<span class="badge ${cls}">${esc((STATUT_LABEL[s] || s) + by)}</span>`;
   };
+
+  // ---- Dates locales (pas d'UTC : on raisonne en jours de Paris) ----
+  const isoLocal = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const todayIso = () => isoLocal(new Date());
+  // Prochain jour ouvré (lun-ven) après la date donnée : vendredi -> lundi
+  const nextWorkday = (from) => {
+    const d = from ? new Date(from + "T00:00:00") : new Date();
+    do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+    return isoLocal(d);
+  };
+  const recupDate = (p) => (p.date_recup || p.date_presta || "").slice(0, 10);
+  const dayShort = (iso) => {
+    const d = new Date(iso + "T00:00:00");
+    const t = new Date(); t.setHours(0, 0, 0, 0);
+    const diff = Math.round((d - t) / 86400000);
+    if (diff === 0) return "aujourd'hui";
+    if (diff === 1) return "demain";
+    return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+  };
+
+  // Popup de fin de livraison (client ponctuel) : date de récupération.
+  // Résout {date, motif} ou null si annulé.
+  function askRecupDate() {
+    return new Promise((resolve) => {
+      const def = nextWorkday();
+      const ov = document.createElement("div");
+      ov.style.cssText = "position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center";
+      ov.innerHTML = `
+        <div class="card" style="width:100%;max-width:520px;margin:0;border-radius:18px 18px 0 0;padding:20px 18px calc(20px + env(safe-area-inset-bottom))">
+          <h3 style="margin:0 0 4px">Livraison confirmée</h3>
+          <div class="sub">Quand repasse-t-on récupérer le matériel ?</div>
+          <div id="rd-main">
+            <button class="btn block" id="rd-ok" style="padding:16px;margin-top:14px">Récupération : ${esc(dayShort(def))} ?<br><small style="font-weight:500">${esc(dfr(def))}</small></button>
+            <button class="btn sec block" id="rd-other">Récupérer un autre jour</button>
+          </div>
+          <div id="rd-alt" style="display:none">
+            <label>Date de récupération</label>
+            <input id="rd-date" type="date" value="${def}" min="${todayIso()}" />
+            <label>Motif (facultatif)</label>
+            <select id="rd-motif">
+              <option value="">— aucun —</option>
+              <option value="Demande client">Demande client</option>
+              <option value="__autre">Autre motif</option>
+            </select>
+            <input id="rd-motif-txt" placeholder="Précise le motif" style="display:none;margin-top:6px" />
+            <button class="btn block" id="rd-save" style="margin-top:12px">Valider cette date</button>
+          </div>
+          <button class="btn ghost block" id="rd-cancel">Annuler</button>
+        </div>`;
+      document.body.appendChild(ov);
+      const close = (v) => { ov.remove(); resolve(v); };
+      ov.querySelector("#rd-ok").onclick = () => close({ date: def, motif: null });
+      ov.querySelector("#rd-cancel").onclick = () => close(null);
+      ov.querySelector("#rd-other").onclick = () => {
+        ov.querySelector("#rd-main").style.display = "none";
+        ov.querySelector("#rd-alt").style.display = "";
+        try { ov.querySelector("#rd-date").showPicker(); } catch (_e) { ov.querySelector("#rd-date").focus(); }
+      };
+      ov.querySelector("#rd-motif").onchange = (e) => {
+        ov.querySelector("#rd-motif-txt").style.display = e.target.value === "__autre" ? "" : "none";
+      };
+      ov.querySelector("#rd-save").onclick = () => {
+        const date = ov.querySelector("#rd-date").value;
+        if (!date) return toast("Choisis une date", "err");
+        const m = ov.querySelector("#rd-motif").value;
+        let motif = m === "__autre" ? ("Autre : " + ov.querySelector("#rd-motif-txt").value.trim()) : (m || null);
+        if (m === "__autre" && !ov.querySelector("#rd-motif-txt").value.trim()) motif = "Autre motif";
+        close({ date, motif });
+      };
+    });
+  }
   // Badge d'origine de la prestation, selon prestations.source
   const SOURCE_BADGE = {
     sextan: { label: "Sextan", cls: "blue" },
@@ -414,6 +491,122 @@
   }
 
   // =========================================================================
+  //  VUES TERRAIN (livreurs / préparateurs) : jour à livrer, jour à récupérer, semaine
+  // =========================================================================
+  const isTerrain = () => state.profile && state.profile.role !== "admin";
+
+  async function terrainData() {
+    const [all, clients] = await Promise.all([db.prestations(), db.clients()]);
+    const cli = {}; clients.forEach((c) => (cli[c.id] = c));
+    return { all, cli };
+  }
+  function terrainCard(p, cli, extra = "") {
+    const c = cli[p.client_id];
+    const lieu = p.lieu_livraison || (c && (c.adresse_livraison || c.adresse)) || "";
+    return `<div class="card tap" onclick="location.hash='#/prestation/${p.id}'">
+      <div class="grow">
+        <div class="row between"><h3 class="truncate">${esc(ptitle(p, c))}</h3>${prestaBadge(p.statut, p)}</div>
+        <div class="sub">${!isFixe(c) && c ? esc(c.nom) + " · " : ""}${p.pax ? p.pax + " pers. · " : ""}${p.reference ? "Réf " + esc(p.reference) : ""}</div>
+        ${lieu ? `<div class="sub">${esc(lieu)}</div>` : ""}
+        ${extra}
+      </div>
+      <div style="font-size:22px;color:#cbd5c9">›</div>
+    </div>`;
+  }
+  const emptyCard = (txt) => `<div class="card" style="text-align:center"><div class="sub">${esc(txt)}</div></div>`;
+
+  async function viewJourLivrer() {
+    const { all, cli } = await terrainData();
+    const t = todayIso();
+    const jour = all.filter((p) => (p.date_presta || "").slice(0, 10) === t);
+    const todo = jour.filter((p) => ["en_cours", "a_quai", "en_livraison"].includes(p.statut));
+    const done = jour.filter((p) => !["en_cours", "a_quai", "en_livraison"].includes(p.statut));
+    const ord = { en_livraison: 0, a_quai: 1, en_cours: 2 };
+    todo.sort((a, b) => ord[a.statut] - ord[b.statut]);
+    app.innerHTML = topbar("À livrer aujourd'hui", { action: "Scanner" }) +
+      `<main>
+        <div class="sub" style="margin-bottom:8px">${esc(dayLabel(t))}</div>
+        ${todo.length ? todo.map((p) => terrainCard(p, cli)).join("") : emptyCard("Rien à livrer pour aujourd'hui.")}
+        ${done.length ? `<div class="section-title" style="margin-top:18px">Déjà livrées aujourd'hui (${done.length})</div>` + done.map((p) => terrainCard(p, cli)).join("") : ""}
+      </main>`;
+    $("#tb-action").onclick = () => go("scan");
+  }
+
+  async function viewJourRecup() {
+    const { all, cli } = await terrainData();
+    const t = todayIso();
+    const todo = all.filter((p) => p.statut === "a_recuperer" && !p.archivee && recupDate(p) && recupDate(p) <= t)
+      .sort((a, b) => recupDate(a) < recupDate(b) ? -1 : 1);
+    const done = all.filter((p) => p.statut === "recupere" && p.statut_at && isoLocal(new Date(p.statut_at)) === t);
+    const later = all.filter((p) => p.statut === "a_recuperer" && !p.archivee && recupDate(p) > t).length;
+    app.innerHTML = topbar("À récupérer aujourd'hui", { action: "Scanner" }) +
+      `<main>
+        <div class="sub" style="margin-bottom:8px">${esc(dayLabel(t))}</div>
+        ${todo.length ? todo.map((p) => terrainCard(p, cli,
+          recupDate(p) < t ? `<div style="margin-top:5px"><span class="badge red">En retard · prévue le ${esc(dfr(recupDate(p)))}</span></div>` : "")).join("")
+          : emptyCard("Aucune récupération prévue aujourd'hui.")}
+        ${done.length ? `<div class="section-title" style="margin-top:18px">Récupérées aujourd'hui (${done.length})</div>` + done.map((p) => terrainCard(p, cli)).join("") : ""}
+        ${later ? `<div class="sub" style="text-align:center;margin-top:14px">${later} autre(s) récupération(s) prévue(s) plus tard.</div>` : ""}
+      </main>`;
+    $("#tb-action").onclick = () => go("scan");
+  }
+
+  async function viewSemaine(offset) {
+    offset = parseInt(offset) || 0;
+    const { all, cli } = await terrainData();
+    const mon = new Date(); mon.setHours(0, 0, 0, 0);
+    mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7) + offset * 7);
+    const days = [...Array(7)].map((_, i) => { const d = new Date(mon); d.setDate(mon.getDate() + i); return isoLocal(d); });
+    const byDay = {}; days.forEach((d) => (byDay[d] = { liv: [], rec: [] }));
+    all.forEach((p) => {
+      const d = (p.date_presta || "").slice(0, 10);
+      if (byDay[d]) byDay[d].liv.push(p);
+      if (p.statut === "a_recuperer" && !p.archivee && p.date_recup && byDay[recupDate(p)] && recupDate(p) !== d) byDay[recupDate(p)].rec.push(p);
+    });
+    const titre = offset === 0 ? "Cette semaine" : offset === 1 ? "Semaine prochaine" : offset === -1 ? "Semaine dernière"
+      : "Semaine du " + dfr(days[0]);
+    const t = todayIso();
+    app.innerHTML = topbar(titre) +
+      `<main>
+        <div class="row between" style="margin-bottom:10px">
+          <button class="btn sm ghost" onclick="location.hash='#/semaine/${offset - 1}'">‹ Précédente</button>
+          <div class="sub">${esc(dfr(days[0]))} – ${esc(dfr(days[6]))}</div>
+          <button class="btn sm ghost" onclick="location.hash='#/semaine/${offset + 1}'">Suivante ›</button>
+        </div>
+        ${days.map((d) => {
+          const { liv, rec } = byDay[d];
+          if (!liv.length && !rec.length && [0, 6].includes(new Date(d + "T00:00:00").getDay())) return ""; // week-end vide : masqué
+          return `<div class="section-title" style="margin-top:14px;${d === t ? "color:var(--green)" : ""}">${esc(dayLabel(d))} · ${liv.length} livraison(s)</div>` +
+            (liv.length ? liv.map((p) => terrainCard(p, cli)).join("") : emptyCard("Aucune livraison."))
+            + (rec.length ? rec.map((p) => terrainCard(p, cli, `<div style="margin-top:5px"><span class="badge amber">Récupération prévue ce jour</span></div>`)).join("") : "");
+        }).join("")}
+      </main>`;
+  }
+
+  // Prénom + nom obligatoires pour signer les statuts (livreurs / préparateurs)
+  function profileFormHtml(intro) {
+    const pr = state.profile || {};
+    return `<div class="card">
+      ${intro ? `<div class="sub" style="margin-bottom:6px">${intro}</div>` : ""}
+      <label>Prénom</label><input id="pf-prenom" value="${esc(pr.prenom || "")}" placeholder="Prénom" />
+      <label>Nom</label><input id="pf-nom" value="${esc(pr.nom_famille || "")}" placeholder="Nom de famille" />
+      <button class="btn block" id="pf-save" style="margin-top:10px">Enregistrer</button>
+    </div>`;
+  }
+  function wireProfileForm(after) {
+    $("#pf-save").onclick = async () => {
+      const prenom = $("#pf-prenom").value.trim(), nomf = $("#pf-nom").value.trim();
+      if (!prenom || !nomf) return toast("Prénom et nom requis", "err");
+      const nom = prenom + " " + nomf;
+      const { error } = await sb.from("profiles").update({ prenom, nom_famille: nomf, nom }).eq("id", state.user.id);
+      if (error) return toast(error.message, "err");
+      Object.assign(state.profile, { prenom, nom_famille: nomf, nom });
+      toast("Enregistré ✔", "ok");
+      after();
+    };
+  }
+
+  // =========================================================================
   //  VUE : Liste des prestations
   // =========================================================================
   async function viewPrestations() {
@@ -451,7 +644,7 @@
         <div class="grow">
           <div class="row between">
             <h3 class="truncate">${esc(ptitle(p, cli[p.client_id]))}</h3>
-            ${prestaBadge(p.statut)}
+            ${prestaBadge(p.statut, p)}
           </div>
           <div class="sub">${isFixe(cli[p.client_id]) ? "Client fixe · " + dfr(p.date_presta) : esc(cli[p.client_id] ? cli[p.client_id].nom : "Client ?")} · ${srcBadge(p.source, true)}</div>
           ${tg.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">${tg.map((t) => `<span class="badge green" style="font-size:10px;padding:1px 7px">${esc(t)}</span>`).join("")}</div>` : ""}
@@ -594,7 +787,7 @@
           <input type="checkbox" class="asel" data-id="${p.id}" style="width:22px;height:22px;flex:0 0 auto" />
           <div class="tap grow" onclick="location.hash='#/prestation/${p.id}'" style="display:flex;align-items:center;gap:10px">
             <div class="grow">
-              <div class="row between"><h3 class="truncate">${esc(ptitle(p, cli[p.client_id]))}</h3>${prestaBadge(p.statut)}</div>
+              <div class="row between"><h3 class="truncate">${esc(ptitle(p, cli[p.client_id]))}</h3>${prestaBadge(p.statut, p)}</div>
               <div class="sub">${esc(cli[p.client_id] ? cli[p.client_id].nom : "Client ?")} · ${dfr(p.date_presta)}${p.reference ? " · Réf " + esc(p.reference) : ""}</div>
             </div>
             <div style="font-size:22px;color:#cbd5c9">›</div>
@@ -853,6 +1046,10 @@
           <select id="f-statut">
             ${Object.keys(STATUT_LABEL).map((s) => `<option value="${s}" ${p.statut === s ? "selected" : ""}>${esc(STATUT_LABEL[s])}</option>`).join("")}
           </select>
+          <div class="field-row">
+            <div><label>Date de récupération</label><input id="f-drecup" type="date" value="${p.date_recup ? String(p.date_recup).slice(0,10) : ""}" /></div>
+            <div><label>Motif du report</label><input id="f-drecup-motif" value="${esc(p.date_recup_motif || "")}" placeholder="facultatif" /></div>
+          </div>
           <label>Notes</label>
           <textarea id="f-notes" placeholder="Infos utiles…">${esc(p.notes || "")}</textarea>
           <label>Nombre de convives (pré-remplissage sortie)</label>
@@ -876,6 +1073,8 @@
         date_presta: $("#f-date").value || null,
         reference: $("#f-ref").value.trim() || null,
         statut: $("#f-statut").value,
+        date_recup: $("#f-drecup").value || null,
+        date_recup_motif: $("#f-drecup-motif").value.trim() || null,
         notes: $("#f-notes").value.trim() || null,
         pax: parseInt($("#f-pax").value) || null,
         consignerie_url: $("#f-consurl").value.trim() || null,
@@ -914,8 +1113,9 @@
               <div class="sub">${p.clients ? (p.clients.type_client === "fixe" ? "Client fixe · " : "Client ponctuel · ") : ""}${dfr(p.date_presta)}${p.reference ? " · Réf " + esc(p.reference) : ""}${p.pax ? " · " + p.pax + " pers." : ""}</div>
               <div style="margin-top:6px">${srcBadge(p.source, true)}</div>
             </div>
-            ${prestaBadge(p.statut)}
+            ${prestaBadge(p.statut, p)}
           </div>
+          ${p.statut === "a_recuperer" ? `<div class="sub" style="margin-top:8px"><b>Récupération prévue : ${esc(dfr(recupDate(p)))}</b>${recupDate(p) < todayIso() ? ' <span class="badge red">en retard</span>' : ""}${p.date_recup_motif ? " · " + esc(p.date_recup_motif) : ""}</div>` : ""}
           ${p.notes ? `<div class="divider"></div><div class="sub">${esc(p.notes)}</div>` : ""}
           ${p.recap_envoye_at ? `<div class="badge" style="margin-top:10px;background:var(--green-soft, #e6f1e3);color:var(--green-d, #1f5c2a)">✉️ Récap écart envoyé le ${dfr(String(p.recap_envoye_at).slice(0,10))}</div>` : ""}
         </div>
@@ -966,7 +1166,15 @@
             toast("Livraison confirmée — le matériel reste chez le client" + (arch ? " · archivée" : "") + " ✔", "ok");
             render();
           }
-        : () => setStatut("a_recuperer", "Livraison confirmée ✔");
+        : async () => {
+            const r = await askRecupDate();
+            if (!r) return;
+            const { error } = await sb.from("prestations")
+              .update({ statut: "a_recuperer", date_recup: r.date, date_recup_motif: r.motif }).eq("id", id);
+            if (error) return toast(error.message, "err");
+            toast("Livraison confirmée · récupération " + dayShort(r.date) + " ✔", "ok");
+            render();
+          };
     } else if (p.statut === "a_recuperer" && !fixe) {
       wf.innerHTML = fixe
         ? bigBtn("📥 Récupérer (livraison client fixe)", "Pointe ce qui est repris ; le reste continue chez le client", "",
@@ -1002,6 +1210,20 @@
       kwrap.innerHTML = consignerieCardHtml(p);
       app.querySelector("main").appendChild(kwrap);
       wireConsignerieCard(p);
+    }
+
+    // Historique : qui a fait quoi (signatures de statut)
+    {
+      const { data: hist } = await sb.from("prestation_statuts").select("*")
+        .eq("prestation_id", id).order("created_at", { ascending: true });
+      if (hist && hist.length) {
+        const hwrap = document.createElement("div");
+        hwrap.style.cssText = "margin-top:20px";
+        hwrap.innerHTML = `<div class="section-title">Historique</div><div class="card">` +
+          hist.map((h) => `<div class="mat-line"><div class="name" style="flex:1"><b>${esc(STATUT_LABEL[h.statut] || h.statut)}</b>
+            <small>${esc(dfrt(h.created_at))} · ${esc(h.par_label || "automatique")}</small></div></div>`).join("") + `</div>`;
+        app.querySelector("main").appendChild(hwrap);
+      }
     }
 
     // Commentaire livreur -> logistique (livraison + récupération)
@@ -3493,11 +3715,13 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
           <h3>${esc(state.profile?.nom || state.user.email)}</h3>
           <div class="sub">${esc(state.user.email)} · ${esc(state.profile?.role || "livreur")}</div>
         </div>
+        ${profileFormHtml("Ton prénom et l'initiale de ton nom apparaissent sur les statuts que tu valides.")}
         <button class="btn sec block" onclick="location.hash='#/parametres'">⚙️ Paramètres</button>
         <button class="btn ghost block" id="logout">Se déconnecter</button>
-        <div class="sub" style="text-align:center;margin-top:24px">GreenLoop · v2.6</div>
+        <div class="sub" style="text-align:center;margin-top:24px">GreenLoop · v2.7</div>
       </main>`;
     $("#logout").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+    wireProfileForm(() => render());
   }
 
   // =========================================================================
@@ -3511,7 +3735,7 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
         <div class="login-logo"><span class="leaf">🌿</span> GreenLoop</div>
         <div class="login-sub">Traçabilité du matériel · BRIFFE</div>
         <div class="card">
-          ${isSignup ? `<label>Nom</label><input id="a-nom" placeholder="Ton nom" />` : ""}
+          ${isSignup ? `<label>Prénom</label><input id="a-prenom" placeholder="Ton prénom" /><label>Nom</label><input id="a-nom" placeholder="Ton nom de famille" />` : ""}
           <label>Email</label><input id="a-email" type="email" autocomplete="email" placeholder="livreur@briffe.me" />
           <label>Mot de passe</label><input id="a-pass" type="password" autocomplete="current-password" placeholder="••••••••" />
           <button class="btn block" id="a-go">${isSignup ? "Créer le compte" : "Se connecter"}</button>
@@ -3525,8 +3749,10 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
       if (!email || !pass) return toast("Email et mot de passe requis", "err");
       $("#a-go").disabled = true;
       if (isSignup) {
+        const prenom = $("#a-prenom").value.trim(), nomf = $("#a-nom").value.trim();
+        if (!prenom || !nomf) { $("#a-go").disabled = false; return toast("Prénom et nom requis", "err"); }
         const { error } = await sb.auth.signUp({
-          email, password: pass, options: { data: { nom: $("#a-nom")?.value.trim() || email } },
+          email, password: pass, options: { data: { nom: prenom + " " + nomf, prenom, nom_famille: nomf } },
         });
         $("#a-go").disabled = false;
         if (error) return toast(error.message, "err");
@@ -3569,6 +3795,28 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
           <button class="btn block" onclick="location.reload()">Retour à la connexion</button>
         </div></div>`;
       return;
+    }
+    // Inscription récente : on reprend prénom/nom saisis à la création du compte
+    const md = data.user.user_metadata || {};
+    if (prof && !prof.prenom && md.prenom && md.nom_famille) {
+      await sb.from("profiles").update({ prenom: md.prenom, nom_famille: md.nom_famille }).eq("id", data.user.id);
+      prof.prenom = md.prenom; prof.nom_famille = md.nom_famille;
+    }
+    // Livreurs / préparateurs : barre du bas orientée terrain
+    if (isTerrain()) {
+      nav.innerHTML =
+        '<button data-route="livrer"><span class="ico">🚚</span>À livrer</button>' +
+        '<button data-route="recup"><span class="ico">📥</span>À récupérer</button>' +
+        '<button data-route="semaine"><span class="ico">🗓️</span>Semaine</button>' +
+        '<button data-route="compte"><span class="ico">👤</span>Compte</button>';
+      // Prénom + nom obligatoires (signature des statuts)
+      if (!prof || !prof.prenom || !prof.nom_famille) {
+        nav.classList.add("hidden");
+        app.innerHTML = topbar("Bienvenue") + `<main>${profileFormHtml("Indique ton prénom et ton nom : ils signeront les livraisons et récupérations que tu valides.")}</main>`;
+        wireProfileForm(() => { location.hash = "#/livrer"; boot(); });
+        return;
+      }
+      if (!location.hash || location.hash === "#/prestations") location.hash = "#/livrer";
     }
     // Onglet Admin (uniquement pour les admins)
     if (isAdmin() && !$("#nav-admin")) {
