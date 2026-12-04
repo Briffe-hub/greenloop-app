@@ -882,8 +882,15 @@
         lieu_livraison: $("#f-lieu").value.trim() || null,
       }).eq("id", id);
       $("#save").disabled = false;
-      toast(error ? error.message : "Prestation modifiée ✔", error ? "err" : "ok");
-      if (!error) go("prestation/" + id);
+      if (error) return toast(error.message, "err");
+      // Même règle que le parcours livreur : « Livré » sur un client FIXE = terminé -> archivage
+      // (sauf écart à facturer en attente).
+      const stNew = $("#f-statut").value;
+      const cNew = clients.find((c) => c.id === $("#f-client").value);
+      let arch = false;
+      if (stNew === "livre" && cNew && cNew.type_client === "fixe") arch = await maybeAutoArchive(id);
+      toast("Prestation modifiée" + (arch ? " · archivée" : "") + " ✔", "ok");
+      go("prestation/" + id);
     };
   }
 
