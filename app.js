@@ -139,7 +139,8 @@
       return data;
     },
     prestations: () =>
-      db.q("prestations", (q) => q.order("date_presta", { ascending: false }).order("created_at", { ascending: false })),
+      db.q("prestations", (q) => q.order("date_presta", { ascending: false }).order("created_at", { ascending: false }))
+        .then(attachSign),
     prestation: async (id) => {
       const { data, error } = await sb
         .from("prestations")
@@ -147,7 +148,7 @@
         .eq("id", id)
         .single();
       if (error) throw error;
-      return data;
+      return attachSign(data);
     },
     mouvements: (pid) =>
       db.q("mouvements", (q) =>
@@ -267,9 +268,43 @@
   // (« Livré · Témyne R. »), renseigné côté base par le déclencheur de signature.
   const prestaBadge = (s, p) => {
     const cls = { en_cours: "gray", a_quai: "blue", en_livraison: "amber", a_recuperer: "amber", recupere: "green", livre: "green", clos: "gray" }[s] || "gray";
-    const by = p && p.statut_par && p.statut === s ? " · " + p.statut_par : "";
-    return `<span class="badge ${cls}">${esc((STATUT_LABEL[s] || s) + by)}</span>`;
+    return `<span class="badge ${cls}">${esc(STATUT_LABEL[s] || s)}</span>`;
   };
+  // Signatures cumulées : chaque étape garde le prénom de qui l'a validée
+  // (préparé par A, livré par B, récupéré par C). p._sign est rempli par attachSign().
+  const SIGN_STEPS = [
+    { key: "prep", label: "Préparé", rank: 1 },
+    { key: "liv", label: "Livré", rank: 3 },
+    { key: "rec", label: "Récupéré", rank: 4 },
+  ];
+  const STATUT_RANK = { en_cours: 0, a_quai: 1, en_livraison: 2, a_recuperer: 3, livre: 3, recupere: 4, clos: 4 };
+  const STATUT_STEP = { a_quai: "prep", a_recuperer: "liv", livre: "liv", recupere: "rec" };
+  const signLine = (p) => {
+    const sg = (p && p._sign) || {};
+    const r = STATUT_RANK[p && p.statut] ?? 0;
+    const chips = SIGN_STEPS.filter((st) => sg[st.key] && st.rank <= r)
+      .map((st) => `<span class="badge gray" style="font-size:11px;padding:2px 8px">${esc(st.label + " · " + sg[st.key])}</span>`);
+    return chips.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">${chips.join("")}</div>` : "";
+  };
+  // Charge l'historique des statuts et attache à chaque prestation la DERNIÈRE signature par étape
+  async function attachSign(list) {
+    const arr = Array.isArray(list) ? list : [list];
+    const ids = arr.map((p) => p.id).filter(Boolean);
+    if (!ids.length) return list;
+    const rows = [];
+    for (let i = 0; i < ids.length; i += 150) {
+      const { data } = await sb.from("prestation_statuts").select("prestation_id,statut,par_label,created_at")
+        .in("prestation_id", ids.slice(i, i + 150)).order("created_at", { ascending: true });
+      (data || []).forEach((x) => rows.push(x));
+    }
+    const by = {};
+    rows.forEach((x) => {
+      const step = STATUT_STEP[x.statut]; if (!step || !x.par_label) return;
+      (by[x.prestation_id] = by[x.prestation_id] || {})[step] = x.par_label;
+    });
+    arr.forEach((p) => (p._sign = by[p.id] || {}));
+    return list;
+  }
 
   // ---- Dates locales (pas d'UTC : on raisonne en jours de Paris) ----
   const isoLocal = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -528,6 +563,7 @@
         <div class="row between"><h3 class="truncate">${esc(ptitle(p, c))}</h3>${prestaBadge(p.statut, p)}</div>
         <div class="sub">${!isFixe(c) && c ? esc(c.nom) + " · " : ""}${p.pax ? p.pax + " pers. · " : ""}${p.reference ? "Réf " + esc(p.reference) : ""}</div>
         ${lieu ? `<div class="sub">${esc(lieu)}</div>` : ""}
+        ${signLine(p)}
         ${extra}
       </div>
       <div style="font-size:22px;color:#cbd5c9">›</div>
@@ -667,6 +703,7 @@
             ${prestaBadge(p.statut, p)}
           </div>
           <div class="sub">${isFixe(cli[p.client_id]) ? "Client fixe · " + dfr(p.date_presta) : esc(cli[p.client_id] ? cli[p.client_id].nom : "Client ?")} · ${srcBadge(p.source, true)}</div>
+          ${signLine(p)}
           ${tg.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">${tg.map((t) => `<span class="badge green" style="font-size:10px;padding:1px 7px">${esc(t)}</span>`).join("")}</div>` : ""}
         </div>
         <div style="font-size:22px;color:#cbd5c9">›</div>
@@ -809,6 +846,7 @@
             <div class="grow">
               <div class="row between"><h3 class="truncate">${esc(ptitle(p, cli[p.client_id]))}</h3>${prestaBadge(p.statut, p)}</div>
               <div class="sub">${esc(cli[p.client_id] ? cli[p.client_id].nom : "Client ?")} · ${dfr(p.date_presta)}${p.reference ? " · Réf " + esc(p.reference) : ""}</div>
+              ${signLine(p)}
             </div>
             <div style="font-size:22px;color:#cbd5c9">›</div>
           </div>
@@ -1135,6 +1173,7 @@
             </div>
             ${prestaBadge(p.statut, p)}
           </div>
+          ${signLine(p)}
           ${p.statut === "recupere" && p.date_recup ? `<div class="sub" style="margin-top:8px"><b>Récupérée le ${esc(dfr(recupDate(p)))}</b></div>` : ""}
           ${p.statut === "a_recuperer" ? `<div class="sub" style="margin-top:8px"><b>Récupération prévue : ${esc(dfr(recupDate(p)))}</b>${recupDate(p) < todayIso() ? ' <span class="badge red">en retard</span>' : ""}${p.date_recup_motif ? " · " + esc(p.date_recup_motif) : ""}</div>` : ""}
           ${p.notes ? `<div class="divider"></div><div class="sub">${esc(p.notes)}</div>` : ""}
