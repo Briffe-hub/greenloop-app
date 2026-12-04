@@ -3443,8 +3443,20 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
       } else {
         const { error } = await sb.from("clients").update(payload).eq("id", id);
         $("#save").disabled = false;
-        toast(error ? error.message : "Enregistré ✔", error ? "err" : "ok");
-        if (!error) go("client/" + id);
+        if (error) return toast(error.message, "err");
+        // Client (re)passé en FIXE : ses prestations livrées (ou « à récupérer », statut qui
+        // n'existe pas pour un fixe) passent en « Livré » et s'archivent, sauf écart à facturer.
+        let nArch = 0;
+        if (payload.type_client === "fixe") {
+          const { data: ps } = await sb.from("prestations").select("id, statut")
+            .eq("client_id", id).eq("archivee", false).in("statut", ["livre", "a_recuperer"]);
+          for (const x of ps || []) {
+            if (x.statut === "a_recuperer") await sb.from("prestations").update({ statut: "livre" }).eq("id", x.id);
+            if (await maybeAutoArchive(x.id)) nArch++;
+          }
+        }
+        toast("Enregistré" + (nArch ? ` · ${nArch} livraison(s) archivée(s)` : "") + " ✔", "ok");
+        go("client/" + id);
       }
     };
   }
