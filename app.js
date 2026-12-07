@@ -2443,9 +2443,13 @@ Total : ${eur(total)} HT`;
     app.innerHTML =
       topbar("Espace admin") +
       `<main>
-        <div class="section-title">Comptes (${users.length})</div>
-        ${users.map((u) => `
-          <div class="card" data-uid="${u.id}">
+        <div class="row between" style="margin-top:6px">
+          <div class="section-title" style="margin:0">Comptes (${users.length})${users.some((u) => u.en_attente) ? ` · <span class="badge amber">${users.filter((u) => u.en_attente).length} en attente</span>` : ""}</div>
+          <button class="btn sm" id="u-save-all" disabled>Enregistrer</button>
+        </div>
+        ${users.slice().sort((a, b) => (b.en_attente ? 1 : 0) - (a.en_attente ? 1 : 0)).map((u) => `
+          <div class="card" data-uid="${u.id}" ${u.en_attente ? 'style="border:2px solid #f59e0b"' : ""}>
+            ${u.en_attente ? `<div class="badge amber" style="margin-bottom:6px">Inscription en attente de validation</div>` : ""}
             <label style="margin-top:0">Nom${u.id === state.user.id ? " (toi)" : ""}</label>
             <input class="u-nom" value="${esc(u.nom || "")}" placeholder="Nom du membre" />
             <div class="field-row" style="margin-top:8px">
@@ -2457,11 +2461,11 @@ Total : ${eur(total)} HT`;
                 </select></div>
               <div><label style="margin-top:0">Accès</label>
                 <select class="u-actif">
-                  <option value="1" ${u.actif !== false ? "selected" : ""}>Actif</option>
-                  <option value="0" ${u.actif === false ? "selected" : ""}>Désactivé</option>
+                  ${u.en_attente ? `<option value="attente" selected>En attente</option>` : ""}
+                  <option value="1" ${!u.en_attente && u.actif !== false ? "selected" : ""}>Actif</option>
+                  <option value="0" ${!u.en_attente && u.actif === false ? "selected" : ""}>Désactivé</option>
                 </select></div>
             </div>
-            <button class="btn sec block u-save" data-uid="${u.id}" style="margin-top:8px">Enregistrer</button>
             ${u.id === state.user.id ? "" : `<button class="btn ghost block u-del" data-uid="${u.id}" data-nom="${esc(u.nom || "ce membre")}" style="margin-top:8px;color:var(--danger)">🗑 Supprimer le compte</button>`}
           </div>`).join("")}
         <div class="card"><div class="sub">Un désactivé garde son compte mais ne peut plus se connecter. « Supprimer le compte » l'efface définitivement (connexion + profil) — action irréversible. La création d'un compte se fait par la personne elle-même (écran de connexion → « Créer un compte »). Le changement de mot de passe/e-mail passe par la console Supabase.</div></div>
@@ -2508,19 +2512,34 @@ Total : ${eur(total)} HT`;
             : `<div class="sub">Les types apparaîtront ici dès que des prestations Sextan seront synchronisées avec leur type. (Sinon, ça se remplit tout seul au prochain import.)</div>`}
         </div>
       </main>`;
-    $$(".u-save").forEach((b) => b.onclick = async () => {
-      const card = b.closest("[data-uid]"), uid = b.dataset.uid;
-      const nom = card.querySelector(".u-nom").value.trim();
-      const role = card.querySelector(".u-role").value;
-      const actif = card.querySelector(".u-actif").value === "1";
-      if (uid === state.user.id && role !== "admin") return toast("Tu ne peux pas retirer ton propre rôle admin.", "err");
-      if (uid === state.user.id && !actif) return toast("Tu ne peux pas désactiver ton propre compte.", "err");
-      b.disabled = true;
-      const { error } = await sb.from("profiles").update({ nom: nom || null, role, actif }).eq("id", uid);
-      b.disabled = false;
-      if (error) return toast(error.message, "err");
-      toast("Compte enregistré ✔", "ok"); render();
+    // Un seul bouton « Enregistrer » en haut : il s'active dès qu'un compte est modifié
+    // et enregistre tous les comptes modifiés d'un coup.
+    const dirty = new Set();
+    const saveAll = $("#u-save-all");
+    $$("[data-uid]").forEach((card) => {
+      if (!card.querySelector(".u-nom")) return;
+      const mark = () => { dirty.add(card.dataset.uid); saveAll.disabled = false; saveAll.textContent = `Enregistrer (${dirty.size})`; };
+      card.querySelectorAll(".u-nom,.u-role,.u-actif").forEach((el) => { el.addEventListener("input", mark); el.addEventListener("change", mark); });
     });
+    saveAll.onclick = async () => {
+      const rows = [];
+      for (const uid of dirty) {
+        const card = $(`[data-uid="${uid}"]`);
+        const nom = card.querySelector(".u-nom").value.trim();
+        const role = card.querySelector(".u-role").value;
+        const acc = card.querySelector(".u-actif").value;
+        if (uid === state.user.id && role !== "admin") return toast("Tu ne peux pas retirer ton propre rôle admin.", "err");
+        if (uid === state.user.id && acc !== "1") return toast("Tu ne peux pas désactiver ton propre compte.", "err");
+        rows.push({ uid, patch: { nom: nom || null, role, actif: acc === "1", en_attente: acc === "attente" } });
+      }
+      saveAll.disabled = true;
+      for (const r of rows) {
+        const { error } = await sb.from("profiles").update(r.patch).eq("id", r.uid);
+        if (error) { saveAll.disabled = false; return toast(error.message, "err"); }
+      }
+      toast(rows.length > 1 ? `${rows.length} comptes enregistrés ✔` : "Compte enregistré ✔", "ok");
+      render();
+    };
     $$(".u-del").forEach((b) => {
       let armed = false;
       b.onclick = async () => {
@@ -3830,7 +3849,7 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
         });
         $("#a-go").disabled = false;
         if (error) return toast(error.message, "err");
-        toast("Compte créé ! Connecte-toi.", "ok");
+        toast("Compte créé ! Un administrateur doit le valider avant ta première connexion.", "ok");
         renderAuth("login");
       } else {
         const { error } = await sb.auth.signInWithPassword({ email, password: pass });
@@ -3860,12 +3879,12 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
     const { data: prof } = await sb.from("profiles").select("*").eq("id", data.user.id).maybeSingle();
     state.profile = prof;
     // Compte désactivé par un admin -> accès bloqué
-    if (prof && prof.actif === false) {
+    if (prof && (prof.actif === false || prof.en_attente)) {
       await sb.auth.signOut();
       app.innerHTML = `<div class="login-wrap">
         <div class="login-logo"><span class="leaf">🌿</span> GreenLoop</div>
-        <div class="card"><h3>Compte désactivé</h3>
-          <p class="sub">Ton accès a été désactivé par un administrateur. Contacte ton responsable si c'est une erreur.</p>
+        <div class="card"><h3>${prof.en_attente ? "Compte en attente de validation" : "Compte désactivé"}</h3>
+          <p class="sub">${prof.en_attente ? "Ton compte est bien créé. Un administrateur doit le valider avant que tu puisses utiliser GreenLoop." : "Ton accès a été désactivé par un administrateur. Contacte ton responsable si c'est une erreur."}</p>
           <button class="btn block" onclick="location.reload()">Retour à la connexion</button>
         </div></div>`;
       return;
