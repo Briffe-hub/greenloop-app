@@ -20,7 +20,51 @@
 
   // ---- État global --------------------------------------------------------
   const state = { user: null, profile: null };
-  const isAdmin = () => state.profile && state.profile.role === "admin";
+  // ---- Droits : chaque rôle porte une liste de permissions (table « roles ») ----
+  // Le rôle « admin » a toujours tout. La base applique aussi ces droits (RLS) pour
+  // les réglages, la suppression de prestation, le parc et la gestion des comptes.
+  const PERMS = [
+    { g: "Prestations", items: [
+      ["presta.liste", "Voir la liste complète des prestations", "Sans ce droit : interface terrain (À livrer / À récupérer / Semaine)."],
+      ["presta.creer", "Créer une prestation"],
+      ["presta.modifier", "Modifier une prestation (client, date, statut…) et changer des statuts en masse"],
+      ["presta.supprimer", "Supprimer une prestation"],
+    ]},
+    { g: "Terrain", items: [
+      ["flux.sortie", "Préparer / revoir la sortie (quai)"],
+      ["flux.livraison", "Valider le départ et confirmer la livraison"],
+      ["flux.recuperation", "Récupérer le matériel"],
+      ["etiquettes", "Imprimer les étiquettes et scanner"],
+    ]},
+    { g: "Écarts & facturation", items: [
+      ["ecarts.gerer", "Écarts à traiter, manquants, récap mail"],
+    ]},
+    { g: "Matériel", items: [
+      ["materiel.voir", "Voir le matériel"],
+      ["materiel.gerer", "Créer / modifier le matériel, catégories, tags, édition en masse"],
+      ["parc.gerer", "Modifier le parc (journal justifié)"],
+    ]},
+    { g: "Clients", items: [
+      ["clients.voir", "Voir les clients"],
+      ["clients.gerer", "Créer / modifier les clients"],
+    ]},
+    { g: "Administration", items: [
+      ["admin.comptes", "Gérer les comptes, les rôles et les droits"],
+      ["admin.reglages", "Réglages (compta, récap, packs Sextan, clients à valider)"],
+    ]},
+  ];
+  const ALL_PERMS = PERMS.flatMap((g) => g.items.map((i) => i[0]));
+  const can = (perm) => {
+    const p = state.profile;
+    if (!p) return false;
+    if (p.role === "admin") return true;
+    return !!(state.perms && state.perms.includes(perm));
+  };
+  const isAdmin = () => can("admin.comptes") || can("admin.reglages");
+  const denied = (titre, back) => {
+    app.innerHTML = topbar(titre, back ? { back } : {}) +
+      `<main><div class="card">🔒 Ton rôle ne donne pas accès à cet écran. Demande à un administrateur si tu en as besoin.</div></main>`;
+  };
 
   const MOTIF_LABEL = {
     initial: "Parc initial", rachat: "Rachat", perte: "Perte (non retrouvé)",
@@ -190,6 +234,28 @@
     setNav(head);
     app.innerHTML = spinner;
     try {
+      // Droits requis par écran
+      {
+        const sub = parts[2];
+        const need =
+          head === "prestations" || head === "archivees" ? "presta.liste" :
+          head === "nouvelle-presta" ? "presta.creer" :
+          head === "ecarts" ? "ecarts.gerer" :
+          head === "prestation" && sub === "edit" ? "presta.modifier" :
+          head === "prestation" && sub === "manquants" ? "ecarts.gerer" :
+          head === "prestation" && sub === "sortie" ? "flux.sortie" :
+          head === "prestation" && (sub === "retour" || sub === "recuperation") ? "flux.recuperation" :
+          head === "prestation" && sub === "labels" ? "etiquettes" :
+          head === "scan" ? "etiquettes" :
+          head === "materiel" || head === "archives" || head === "journal" || head === "etiquettes" ? "materiel.voir" :
+          head === "type" ? (parts[1] === "new" ? "materiel.gerer" : "materiel.voir") :
+          head === "categories" || head === "tags" || head === "masse" ? "materiel.gerer" :
+          head === "clients" ? "clients.voir" :
+          head === "client" ? (parts[1] === "new" || parts[2] === "edit" ? "clients.gerer" : "clients.voir") :
+          head === "parametres" ? "admin.reglages" : null;
+        if (need && !can(need)) return denied("Accès restreint", isTerrain() ? "livrer" : "prestations");
+        if (head === "admin" && !isAdmin()) return denied("Admin");
+      }
       if (head === "prestations" && parts.length === 1) return viewPrestations();
       if (head === "prestation") {
         const id = parts[1];
@@ -215,7 +281,7 @@
       if (head === "tags") return viewTags();
       if (head === "masse") return viewMasse();
       if (head === "journal") return viewParcJournal(parts[1]);
-      if (head === "admin") return viewAdmin();
+      if (head === "admin") return viewAdmin(parts[1], parts[2]);
       if (head === "type") return viewTypeDetail(parts[1]);
       if (head === "etiquettes") return viewEtiquettes(parts[1]);
       if (head === "clients") return viewClients();
@@ -548,7 +614,7 @@
   // =========================================================================
   //  VUES TERRAIN (livreurs / préparateurs) : jour à livrer, jour à récupérer, semaine
   // =========================================================================
-  const isTerrain = () => state.profile && state.profile.role !== "admin";
+  const isTerrain = () => !!state.profile && !can("presta.liste");
 
   async function terrainData() {
     const [all, clients] = await Promise.all([db.prestations(), db.clients()]);
@@ -676,9 +742,9 @@
     const mapOf = {}; map.forEach((m) => (mapOf[m.sextan_type] = m.tags || []));
     const tagsOf = (p) => (p.type_presta && mapOf[p.type_presta]) ? mapOf[p.type_presta] : [];
 
-    // Écarts à traiter : réservés aux admins
+    // Écarts à traiter : selon droit
     let nEcarts = 0;
-    if (isAdmin()) {
+    if (can("ecarts.gerer")) {
       const opens = await db.facturationsOpen();
       const ecartIds = new Set(opens.map((f) => f.prestation_id));
       nEcarts = list.filter((p) => ["recupere", "livre"].includes(p.statut) && ecartIds.has(p.id)).length;
@@ -689,7 +755,7 @@
     list.forEach((p) => tagsOf(p).forEach((t) => (tagCount[t] = (tagCount[t] || 0) + 1)));
     const presentTags = Object.keys(tagCount).sort();
 
-    const admin = isAdmin();          // sélection multiple réservée aux admins
+    const admin = can("presta.modifier");          // sélection multiple / statuts en masse
     const selected = new Set();
 
     const card = (p) => {
@@ -734,7 +800,7 @@
           <button class="btn" id="pbulk-arch">🗄 Archiver (0)</button>
         </div>` : ""}
       </main>
-      <button class="fab" onclick="location.hash='#/nouvelle-presta'">＋</button>`;
+      ${can("presta.creer") ? `<button class="fab" onclick="location.hash='#/nouvelle-presta'">＋</button>` : ""}`;
 
     if ($("#tb-action")) $("#tb-action").onclick = () => go("archivees");
     if ($("#pscan")) $("#pscan").onclick = () => go("scan");
@@ -925,7 +991,7 @@
   //  VUE : Écarts à traiter (terminées non archivées avec du à-facturer)
   // =========================================================================
   async function viewEcarts() {
-    if (!isAdmin()) {
+    if (!can("ecarts.gerer")) {
       app.innerHTML = topbar("Écarts à traiter", { back: "prestations" }) + `<main><div class="card">🔒 Réservé aux administrateurs.</div></main>`;
       return;
     }
@@ -1080,7 +1146,7 @@
   //  VUE : Modifier une prestation (admin) — client, date, statut, etc.
   // =========================================================================
   async function viewPrestaEdit(id) {
-    if (!isAdmin()) {
+    if (!can("presta.modifier")) {
       app.innerHTML = topbar("Modifier") + `<main><div class="card">🔒 Réservé aux administrateurs.</div></main>`;
       return;
     }
@@ -1256,6 +1322,12 @@
           fixe ? `location.hash='#/prestation/${id}/retour'` : `location.hash='#/prestation/${id}/recuperation'`);
     }
 
+    // Boutons de départ / livraison : droit « flux.livraison »
+    if (!can("flux.livraison")) ["#wf-depart", "#wf-livre"].forEach((sel) => {
+      const b = $(sel); if (!b) return;
+      b.disabled = true; b.onclick = null;
+      b.insertAdjacentHTML("afterend", `<div class="sub" style="text-align:center;margin-top:6px">Ton rôle ne permet pas de valider la livraison.</div>`);
+    });
     // Accès discret pour corriger une étape si besoin (insertAdjacentHTML pour ne pas
     // détruire les gestionnaires d'événements déjà attachés ci-dessus)
     wf.insertAdjacentHTML("beforeend", `<div class="sub" style="text-align:center;margin-top:14px">
@@ -1312,8 +1384,8 @@
       app.querySelector("main").appendChild(arch);
     }
 
-    // Modification de la prestation — réservé aux admins
-    if (isAdmin()) {
+    // Modification de la prestation — selon droit
+    if (can("presta.modifier")) {
       const edit = document.createElement("button");
       edit.className = "btn sec block";
       edit.style.cssText = "margin-top:24px";
@@ -1322,8 +1394,8 @@
       app.querySelector("main").appendChild(edit);
     }
 
-    // Suppression de la prestation — réservé aux admins
-    if (isAdmin()) {
+    // Suppression de la prestation — selon droit
+    if (can("presta.supprimer")) {
       const del = document.createElement("button");
       del.className = "btn ghost block";
       del.style.cssText = "color:var(--danger);margin-top:24px";
@@ -1886,7 +1958,7 @@
   //  VUE : Rapport des manquants + facturation
   // =========================================================================
   async function viewManquants(id) {
-    if (!isAdmin()) {
+    if (!can("ecarts.gerer")) {
       app.innerHTML = topbar("Manquants") + `<main><div class="card">🔒 Réservé aux administrateurs.</div></main>`;
       return;
     }
@@ -2002,12 +2074,12 @@ Total : ${eur(total)} HT`;
           <button class="btn sec" onclick="location.hash='#/categories'">🏷️ Catégories</button>
           <button class="btn sec" onclick="location.hash='#/tags'">🎟️ Tags / packs</button>
           <button class="btn sec" id="csv">⬇︎ Export CSV</button>
-          ${isAdmin() ? `<button class="btn sec" onclick="location.hash='#/masse'">✏️ Édition en masse</button>` : ""}
+          ${can("materiel.gerer") ? `<button class="btn sec" onclick="location.hash='#/masse'">✏️ Édition en masse</button>` : ""}
         </div>
         ${types.length ? body : '<div class="empty"><div class="big">📦</div>Aucun matériel.</div>'}
         ${archived.length ? `<button class="btn ghost block" style="margin-top:16px" onclick="location.hash='#/archives'">🗄 Matériel archivé (${archived.length})</button>` : ""}
       </main>
-       <button class="fab" onclick="location.hash='#/type/new'">＋</button>`;
+       ${can("materiel.gerer") ? `<button class="fab" onclick="location.hash='#/type/new'">＋</button>` : ""}`;
     $("#csv").onclick = () => exportTypesCSV(types);
   }
 
@@ -2015,7 +2087,7 @@ Total : ${eur(total)} HT`;
   //  VUE : Édition en masse du matériel (tableau éditable + matrice de tags)
   // =========================================================================
   async function viewMasse() {
-    if (!isAdmin()) {
+    if (!can("materiel.gerer")) {
       app.innerHTML = topbar("Édition en masse") + `<main><div class="card">🔒 Réservé aux administrateurs.</div></main>`;
       return;
     }
@@ -2329,7 +2401,7 @@ Total : ${eur(total)} HT`;
   async function viewParcJournal(tid) {
     const t = await db.type(tid);
     const [journal, mvts] = await Promise.all([db.parcJournal(tid), db.movementsByType(tid)]);
-    const admin = isAdmin();
+    const admin = can("parc.gerer");
     const items = [
       ...journal.map((j) => ({ at: j.created_at, kind: "parc", j })),
       ...mvts.map((m) => ({ at: m.created_at, kind: "mvt", m })),
@@ -2425,11 +2497,353 @@ Total : ${eur(total)} HT`;
   // =========================================================================
   //  VUE : Espace admin (équipe + réglages)
   // =========================================================================
-  async function viewAdmin() {
-    if (!isAdmin()) {
-      app.innerHTML = topbar("Admin") + `<main><div class="card">🔒 Réservé aux administrateurs.</div></main>`;
-      return;
+  // =========================================================================
+  //  ADMIN : Comptes · Rôles & droits · Journal · Réglages
+  // =========================================================================
+  async function adminApi(action, payload = {}) {
+    const { data: sess } = await sb.auth.getSession();
+    const token = sess && sess.session ? sess.session.access_token : "";
+    const res = await fetch(CFG.SUPABASE_URL + "/functions/v1/admin-users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token, "apikey": CFG.SUPABASE_ANON_KEY },
+      body: JSON.stringify({ action, ...payload }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || out.error) throw new Error(out.error || ("HTTP " + res.status));
+    return out;
+  }
+  const accesOf = (u) => (u.en_attente ? "attente" : u.actif === false ? "desactive" : "actif");
+  const ACCES_LABEL = { actif: "Actif", desactive: "Désactivé", attente: "En attente" };
+  const accesBadge = (a) => `<span class="badge ${a === "actif" ? "green" : a === "attente" ? "amber" : "red"}">${ACCES_LABEL[a]}</span>`;
+  const uName = (u) => (u.prenom || u.nom_famille) ? `${u.prenom || ""} ${u.nom_famille || ""}`.trim() : (u.nom || u.email || "—");
+  const sinceFr = (iso) => {
+    if (!iso) return "jamais connecté";
+    const d = Math.floor((Date.now() - new Date(iso)) / 86400000);
+    return "dernière connexion " + (d <= 0 ? "aujourd'hui" : d === 1 ? "hier" : `il y a ${d} j`);
+  };
+  function adminTabs(cur) {
+    const tabs = [];
+    if (can("admin.comptes")) tabs.push(["comptes", "Comptes"], ["roles", "Rôles & droits"], ["journal", "Journal"]);
+    if (can("admin.reglages")) tabs.push(["reglages", "Réglages"]);
+    return `<div class="seg">${tabs.map(([k, l]) => `<button class="${k === cur ? "active" : ""}" onclick="location.hash='#/admin/${k}'">${l}</button>`).join("")}</div>`;
+  }
+  function showPasswordCard(title, email, pwd) {
+    return `<div class="card" style="border:2px solid var(--green)">
+      <b>${esc(title)}</b>
+      <div class="sub" style="margin:6px 0">Transmets ces identifiants à la personne. Le mot de passe n'est affiché qu'une fois ; elle pourra le garder ou en demander un nouveau.</div>
+      <div style="font-family:monospace;background:#f3f5f2;padding:10px;border-radius:8px;word-break:break-all">${esc(email)}<br><b style="font-size:18px">${esc(pwd)}</b></div>
+      <button class="btn sec block" id="pwd-copy" style="margin-top:8px">Copier l'identifiant et le mot de passe</button>
+    </div>`;
+  }
+  function wirePasswordCopy(email, pwd) {
+    const b = $("#pwd-copy"); if (!b) return;
+    b.onclick = async () => {
+      try { await navigator.clipboard.writeText(`GreenLoop — ${location.origin}\nIdentifiant : ${email}\nMot de passe : ${pwd}`); toast("Copié ✔", "ok"); }
+      catch (_e) { toast("Copie impossible : note-le à la main", "err"); }
+    };
+  }
+
+  async function viewAdmin(tab, arg) {
+    if (!isAdmin()) return denied("Admin");
+    tab = tab || (can("admin.comptes") ? "comptes" : "reglages");
+    if (["comptes", "compte", "nouveau", "roles", "journal"].includes(tab) && !can("admin.comptes")) return denied("Admin");
+    if (tab === "reglages" && !can("admin.reglages")) return denied("Admin");
+    if (tab === "comptes") return viewAdminComptes();
+    if (tab === "compte") return viewAdminCompte(arg);
+    if (tab === "nouveau") return viewAdminNouveau();
+    if (tab === "roles") return viewAdminRoles();
+    if (tab === "journal") return viewAdminJournal();
+    return viewAdminReglages();
+  }
+
+  // ---- Comptes : liste, filtres, modification rapide (un seul bouton Enregistrer) ----
+  async function viewAdminComptes() {
+    const [{ users }, roles] = await Promise.all([adminApi("list"), db.q("roles", (q) => q.order("libelle"))]);
+    const roleLib = {}; roles.forEach((r) => (roleLib[r.code] = r.libelle));
+    const nAtt = users.filter((u) => u.en_attente).length;
+    const f = state.adminFilter || (state.adminFilter = { q: "", role: "", acces: "" });
+    app.innerHTML = topbar("Espace admin", { action: "+ Compte" }) +
+      `<main>
+        ${adminTabs("comptes")}
+        ${nAtt ? `<div class="card" style="border:2px solid #f59e0b"><b>${nAtt} inscription(s) en attente de validation.</b><div class="sub">Passe leur accès sur « Actif » pour les valider, ou supprime-les.</div></div>` : ""}
+        <div class="card">
+          <input id="af-q" placeholder="Rechercher un nom ou un email" value="${esc(f.q)}" />
+          <div class="field-row" style="margin-top:8px">
+            <div><select id="af-role"><option value="">Tous les rôles</option>${roles.map((r) => `<option value="${esc(r.code)}" ${f.role === r.code ? "selected" : ""}>${esc(r.libelle)}</option>`).join("")}</select></div>
+            <div><select id="af-acces"><option value="">Tous les accès</option>${Object.entries(ACCES_LABEL).map(([k, l]) => `<option value="${k}" ${f.acces === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+          </div>
+        </div>
+        <div class="row between" style="margin:6px 0 8px">
+          <div class="section-title" style="margin:0" id="u-count"></div>
+          <button class="btn sm" id="u-save-all" disabled>Enregistrer</button>
+        </div>
+        <div id="u-list">
+        ${users.slice().sort((a, b) => (b.en_attente ? 1 : 0) - (a.en_attente ? 1 : 0) || uName(a).localeCompare(uName(b), "fr")).map((u) => {
+          const a = accesOf(u), me = u.id === state.user.id;
+          return `<div class="card" data-uid="${u.id}" data-search="${esc((uName(u) + " " + (u.email || "")).toLowerCase())}" data-role="${esc(u.role)}" data-acces="${a}" ${u.en_attente ? 'style="border:2px solid #f59e0b"' : ""}>
+            <div class="row between tap" onclick="location.hash='#/admin/compte/${u.id}'">
+              <div class="grow"><h3 class="truncate">${esc(uName(u))}${me ? " (toi)" : ""}</h3>
+                <div class="sub truncate">${esc(u.email || "")}</div>
+                <div class="sub">${esc(sinceFr(u.last_sign_in_at))}</div></div>
+              <div style="text-align:right">${accesBadge(a)}<div style="font-size:22px;color:#cbd5c9">›</div></div>
+            </div>
+            <div class="field-row" style="margin-top:8px">
+              <div><label style="margin-top:0">Rôle</label>
+                <select class="u-role" ${me ? "disabled" : ""}>${roles.map((r) => `<option value="${esc(r.code)}" ${u.role === r.code ? "selected" : ""}>${esc(r.libelle)}</option>`).join("")}</select></div>
+              <div><label style="margin-top:0">Accès</label>
+                <select class="u-acces" ${me ? "disabled" : ""}>
+                  ${u.en_attente ? `<option value="attente" selected>En attente</option>` : ""}
+                  <option value="actif" ${a === "actif" ? "selected" : ""}>Actif</option>
+                  <option value="desactive" ${a === "desactive" ? "selected" : ""}>Désactivé</option>
+                </select></div>
+            </div>
+          </div>`;
+        }).join("")}
+        </div>
+        <div class="card"><div class="sub">Clique sur un compte pour modifier son nom, son email, lui donner un nouveau mot de passe ou le supprimer. Un compte désactivé ne peut plus se connecter ni lire les données. Les droits de chaque rôle se règlent dans « Rôles & droits ».</div></div>
+      </main>`;
+    $("#tb-action").onclick = () => go("admin/nouveau");
+    const applyFilter = () => {
+      f.q = $("#af-q").value.trim().toLowerCase(); f.role = $("#af-role").value; f.acces = $("#af-acces").value;
+      let n = 0;
+      $$("#u-list [data-uid]").forEach((c) => {
+        const ok = (!f.q || c.dataset.search.includes(f.q)) && (!f.role || c.dataset.role === f.role) && (!f.acces || c.dataset.acces === f.acces);
+        c.style.display = ok ? "" : "none"; if (ok) n++;
+      });
+      $("#u-count").textContent = `Comptes (${n}${n !== users.length ? " / " + users.length : ""})`;
+    };
+    ["#af-q", "#af-role", "#af-acces"].forEach((sel) => $(sel).addEventListener(sel === "#af-q" ? "input" : "change", applyFilter));
+    applyFilter();
+    const dirty = new Set();
+    const saveAll = $("#u-save-all");
+    $$("#u-list [data-uid]").forEach((card) => {
+      const mark = () => { dirty.add(card.dataset.uid); saveAll.disabled = false; saveAll.textContent = `Enregistrer (${dirty.size})`; };
+      card.querySelectorAll(".u-role,.u-acces").forEach((el) => el.addEventListener("change", mark));
+    });
+    saveAll.onclick = async () => {
+      saveAll.disabled = true;
+      let ok = 0;
+      for (const uid of dirty) {
+        const card = $(`#u-list [data-uid="${uid}"]`);
+        try {
+          await adminApi("update", { user_id: uid, role: card.querySelector(".u-role").value, acces: card.querySelector(".u-acces").value });
+          ok++;
+        } catch (e) { toast(uName(users.find((u) => u.id === uid) || {}) + " : " + e.message, "err"); }
+      }
+      if (ok) toast(ok > 1 ? `${ok} comptes enregistrés ✔` : "Compte enregistré ✔", "ok");
+      render();
+    };
+  }
+
+  // ---- Fiche compte ----
+  async function viewAdminCompte(uid) {
+    const [{ users }, roles, journal] = await Promise.all([
+      adminApi("list"), db.q("roles", (q) => q.order("libelle")),
+      sb.from("admin_journal").select("*").eq("cible_user", uid).order("created_at", { ascending: false }).limit(20).then((r) => r.data || []),
+    ]);
+    const u = users.find((x) => x.id === uid);
+    if (!u) { app.innerHTML = topbar("Compte", { back: "admin/comptes" }) + `<main><div class="card">Compte introuvable.</div></main>`; return; }
+    const me = u.id === state.user.id, a = accesOf(u);
+    app.innerHTML = topbar(uName(u), { back: "admin/comptes" }) +
+      `<main>
+        <div class="card">
+          <div class="row between"><div class="sub">Créé le ${esc(dfr((u.auth_created_at || u.created_at || "").slice(0, 10)))} · ${esc(sinceFr(u.last_sign_in_at))}</div>${accesBadge(a)}</div>
+          <div class="field-row">
+            <div><label>Prénom</label><input id="c-prenom" value="${esc(u.prenom || "")}" /></div>
+            <div><label>Nom</label><input id="c-nomf" value="${esc(u.nom_famille || "")}" /></div>
+          </div>
+          <label>Email (identifiant de connexion)</label><input id="c-email" type="email" value="${esc(u.email || "")}" />
+          <div class="field-row">
+            <div><label>Rôle</label><select id="c-role" ${me ? "disabled" : ""}>${roles.map((r) => `<option value="${esc(r.code)}" ${u.role === r.code ? "selected" : ""}>${esc(r.libelle)}</option>`).join("")}</select></div>
+            <div><label>Accès</label><select id="c-acces" ${me ? "disabled" : ""}>
+              ${u.en_attente ? `<option value="attente" selected>En attente</option>` : ""}
+              <option value="actif" ${a === "actif" ? "selected" : ""}>Actif</option>
+              <option value="desactive" ${a === "desactive" ? "selected" : ""}>Désactivé</option></select></div>
+          </div>
+          ${me ? `<div class="sub" style="margin-top:6px">Tu ne peux pas modifier ton propre rôle ni ton accès.</div>` : ""}
+          <button class="btn block" id="c-save" style="margin-top:12px">Enregistrer</button>
+        </div>
+        <div id="c-pwd-zone"></div>
+        <div class="section-title">Mot de passe</div>
+        <div class="card">
+          <div class="sub" style="margin-bottom:8px">Génère un nouveau mot de passe provisoire (l'ancien ne fonctionnera plus), ou saisis-en un (8 caractères minimum).</div>
+          <input id="c-pwd" placeholder="Laisser vide pour en générer un" />
+          <button class="btn sec block" id="c-pwd-go" style="margin-top:8px">Définir un nouveau mot de passe</button>
+        </div>
+        ${journal.length ? `<div class="section-title">Historique du compte</div><div class="card">${journal.map(journalLine).join("")}</div>` : ""}
+        ${me ? "" : `<div class="section-title">Zone sensible</div>
+        <div class="card"><div class="sub" style="margin-bottom:8px">Supprimer efface définitivement le compte. Ses signatures passées restent dans l'historique des prestations. Pour juste couper l'accès, préfère « Désactivé ».</div>
+          <button class="btn ghost block" id="c-del" style="color:var(--danger)">Supprimer ce compte</button></div>`}
+      </main>`;
+    $("#c-save").onclick = async () => {
+      const payload = { user_id: uid, prenom: $("#c-prenom").value, nom_famille: $("#c-nomf").value, email: $("#c-email").value };
+      if (!me) { payload.role = $("#c-role").value; payload.acces = $("#c-acces").value; }
+      if (!payload.prenom.trim() || !payload.nom_famille.trim()) return toast("Prénom et nom requis", "err");
+      $("#c-save").disabled = true;
+      try {
+        await adminApi("update", payload);
+        if (me) { state.profile.prenom = payload.prenom.trim(); state.profile.nom_famille = payload.nom_famille.trim(); }
+        toast("Compte enregistré ✔", "ok"); render();
+      } catch (e) { $("#c-save").disabled = false; toast(e.message, "err"); }
+    };
+    $("#c-pwd-go").onclick = async () => {
+      $("#c-pwd-go").disabled = true;
+      try {
+        const out = await adminApi("reset_password", { user_id: uid, password: $("#c-pwd").value.trim() || undefined });
+        $("#c-pwd-zone").innerHTML = showPasswordCard("Nouveau mot de passe défini", u.email || "", out.password);
+        wirePasswordCopy(u.email || "", out.password);
+        $("#c-pwd").value = ""; window.scrollTo(0, 0);
+      } catch (e) { toast(e.message, "err"); }
+      $("#c-pwd-go").disabled = false;
+    };
+    const del = $("#c-del");
+    if (del) {
+      let armed = false;
+      del.onclick = async () => {
+        if (!armed) {
+          armed = true; del.textContent = `Confirmer la suppression de ${uName(u)} ?`; del.classList.add("danger");
+          setTimeout(() => { if (armed) { armed = false; del.textContent = "Supprimer ce compte"; del.classList.remove("danger"); } }, 4500);
+          return;
+        }
+        del.disabled = true;
+        try { await adminApi("delete", { user_id: uid }); toast("Compte supprimé ✔", "ok"); go("admin/comptes"); }
+        catch (e) { del.disabled = false; toast(e.message, "err"); }
+      };
     }
+  }
+
+  // ---- Nouveau compte (créé actif, mot de passe provisoire) ----
+  async function viewAdminNouveau() {
+    const roles = await db.q("roles", (q) => q.order("libelle"));
+    app.innerHTML = topbar("Nouveau compte", { back: "admin/comptes" }) +
+      `<main>
+        <div id="n-result"></div>
+        <div class="card" id="n-form">
+          <div class="field-row">
+            <div><label style="margin-top:0">Prénom</label><input id="n-prenom" /></div>
+            <div><label style="margin-top:0">Nom</label><input id="n-nomf" /></div>
+          </div>
+          <label>Email (identifiant de connexion)</label><input id="n-email" type="email" placeholder="prenom@exemple.fr" />
+          <label>Rôle</label>
+          <select id="n-role">${roles.map((r) => `<option value="${esc(r.code)}" ${r.code === "livreur" ? "selected" : ""}>${esc(r.libelle)}</option>`).join("")}</select>
+          <label>Mot de passe provisoire</label><input id="n-pwd" placeholder="Laisser vide pour en générer un" />
+          <button class="btn block" id="n-go" style="margin-top:12px">Créer le compte</button>
+          <div class="sub" style="margin-top:8px">Le compte est actif tout de suite (pas de validation). Aucun email n'est envoyé : transmets toi-même l'identifiant et le mot de passe affichés après création.</div>
+        </div>
+      </main>`;
+    $("#n-go").onclick = async () => {
+      const payload = { prenom: $("#n-prenom").value.trim(), nom_famille: $("#n-nomf").value.trim(), email: $("#n-email").value.trim(), role: $("#n-role").value, password: $("#n-pwd").value.trim() || undefined };
+      if (!payload.prenom || !payload.nom_famille || !payload.email) return toast("Prénom, nom et email requis", "err");
+      $("#n-go").disabled = true;
+      try {
+        const out = await adminApi("create", payload);
+        $("#n-form").remove();
+        $("#n-result").innerHTML = showPasswordCard(`Compte créé : ${payload.prenom} ${payload.nom_famille}`, payload.email, out.password) +
+          `<div class="btn-grid"><button class="btn sec" onclick="location.hash='#/admin/comptes'">Retour aux comptes</button>
+           <button class="btn ghost" onclick="location.hash='#/admin/nouveau';location.reload()">Créer un autre compte</button></div>`;
+        wirePasswordCopy(payload.email, out.password);
+      } catch (e) { $("#n-go").disabled = false; toast(e.message, "err"); }
+    };
+  }
+
+  // ---- Rôles & droits ----
+  async function viewAdminRoles() {
+    const [roles, profs] = await Promise.all([db.q("roles", (q) => q.order("created_at")), sb.from("profiles").select("role").then((r) => r.data || [])]);
+    const count = {}; profs.forEach((p) => (count[p.role] = (count[p.role] || 0) + 1));
+    const roleCard = (r) => {
+      const locked = r.code === "admin";
+      const perms = locked ? ALL_PERMS : (r.permissions || []);
+      return `<div class="card" data-role="${esc(r.code)}">
+        <div class="row between"><h3>${esc(r.libelle)}</h3><span class="badge gray">${count[r.code] || 0} compte(s)</span></div>
+        ${locked ? `<div class="sub" style="margin:4px 0 8px">Rôle système : a toujours tous les droits (évite de se retrouver sans administrateur).</div>` : `
+          <div class="field-row">
+            <div><label style="margin-top:6px">Nom du rôle</label><input class="r-lib" value="${esc(r.libelle)}" /></div>
+            <div><label style="margin-top:6px">Description</label><input class="r-desc" value="${esc(r.description || "")}" /></div>
+          </div>`}
+        ${PERMS.map((g) => `<div style="margin-top:10px"><b style="font-size:13px;color:var(--muted)">${esc(g.g)}</b>
+          ${g.items.map(([k, lib, help]) => `<label style="display:flex;gap:10px;align-items:flex-start;margin:6px 0;font-weight:500;cursor:${locked ? "default" : "pointer"}">
+            <input type="checkbox" class="r-perm" value="${k}" ${perms.includes(k) ? "checked" : ""} ${locked ? "disabled" : ""} style="width:20px;height:20px;flex:none;margin-top:1px" />
+            <span>${esc(lib)}${help ? `<br><small class="sub">${esc(help)}</small>` : ""}</span></label>`).join("")}</div>`).join("")}
+        ${!locked && !r.systeme ? `<button class="btn ghost block r-del" style="margin-top:10px;color:var(--danger)" ${count[r.code] ? "disabled" : ""}>${count[r.code] ? "Rôle utilisé : réaffecte ses comptes avant de le supprimer" : "Supprimer ce rôle"}</button>` : ""}
+      </div>`;
+    };
+    app.innerHTML = topbar("Espace admin", { action: "+ Rôle" }) +
+      `<main>
+        ${adminTabs("roles")}
+        <div class="row between" style="margin:6px 0 8px">
+          <div class="sub">Coche les droits de chaque rôle. Les comptes d'un rôle récupèrent ses droits à leur prochain chargement de l'app.</div>
+          <button class="btn sm" id="r-save" disabled>Enregistrer</button>
+        </div>
+        <div id="r-new"></div>
+        ${roles.map(roleCard).join("")}
+      </main>`;
+    const dirty = new Set();
+    const mark = (code) => { dirty.add(code); $("#r-save").disabled = false; $("#r-save").textContent = `Enregistrer (${dirty.size})`; };
+    $$("[data-role]").forEach((c) => c.querySelectorAll("input").forEach((i) => i.addEventListener("change", () => mark(c.dataset.role))));
+    $$("[data-role]").forEach((c) => c.querySelectorAll(".r-lib,.r-desc").forEach((i) => i.addEventListener("input", () => mark(c.dataset.role))));
+    $("#r-save").onclick = async () => {
+      $("#r-save").disabled = true;
+      for (const code of dirty) {
+        const c = $(`[data-role="${code}"]`);
+        const permissions = Array.from(c.querySelectorAll(".r-perm:checked")).map((i) => i.value);
+        const lib = c.querySelector(".r-lib").value.trim();
+        if (!lib) { toast("Nom du rôle requis", "err"); $("#r-save").disabled = false; return; }
+        const { error } = await sb.from("roles").update({ libelle: lib, description: c.querySelector(".r-desc").value.trim() || null, permissions }).eq("code", code);
+        if (error) { toast(error.message, "err"); $("#r-save").disabled = false; return; }
+      }
+      toast("Droits enregistrés ✔", "ok"); render();
+    };
+    $$(".r-del").forEach((b) => b.onclick = async () => {
+      const code = b.closest("[data-role]").dataset.role;
+      const { error } = await sb.from("roles").delete().eq("code", code);
+      if (error) return toast(error.message, "err");
+      toast("Rôle supprimé ✔", "ok"); render();
+    });
+    $("#tb-action").onclick = () => {
+      $("#r-new").innerHTML = `<div class="card" style="border:2px solid var(--green)">
+        <label style="margin-top:0">Nom du nouveau rôle</label><input id="rn-lib" placeholder="ex : Commercial, Responsable logistique" />
+        <label>Partir des droits de</label><select id="rn-from"><option value="">Aucun droit</option>${roles.map((r) => `<option value="${esc(r.code)}">${esc(r.libelle)}</option>`).join("")}</select>
+        <button class="btn block" id="rn-go" style="margin-top:10px">Créer le rôle</button></div>`;
+      $("#rn-lib").focus();
+      $("#rn-go").onclick = async () => {
+        const lib = $("#rn-lib").value.trim();
+        if (!lib) return toast("Nom requis", "err");
+        const code = lib.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "role";
+        if (roles.some((r) => r.code === code)) return toast("Un rôle porte déjà ce nom", "err");
+        const from = roles.find((r) => r.code === $("#rn-from").value);
+        const permissions = from ? (from.code === "admin" ? ALL_PERMS : from.permissions || []) : [];
+        const { error } = await sb.from("roles").insert({ code, libelle: lib, permissions });
+        if (error) return toast(error.message, "err");
+        toast("Rôle créé ✔ — coche ses droits puis Enregistrer", "ok"); render();
+      };
+    };
+  }
+
+  // ---- Journal des actions d'administration ----
+  const JOURNAL_LABEL = { creation: "Création du compte", modification: "Modification", mot_de_passe: "Nouveau mot de passe", suppression: "Suppression du compte", role_modifie: "Rôle modifié", role_cree: "Rôle créé", role_supprime: "Rôle supprimé" };
+  const permLib = (k) => { for (const g of PERMS) for (const i of g.items) if (i[0] === k) return i[1]; return k; };
+  function journalLine(j) {
+    const d = j.details || {};
+    const bits = [];
+    if (d.role) bits.push(Array.isArray(d.role) ? `rôle ${d.role[0]} → ${d.role[1]}` : `rôle ${d.role}`);
+    if (d.acces) bits.push(`accès ${ACCES_LABEL[d.acces[0]] || d.acces[0]} → ${ACCES_LABEL[d.acces[1]] || d.acces[1]}`);
+    if (d.email) bits.push(Array.isArray(d.email) ? `email ${d.email[0]} → ${d.email[1]}` : `email ${d.email}`);
+    if (d.nom) bits.push(`nom ${d.nom[0] || "—"} → ${d.nom[1] || "—"}`);
+    if (d.ajoutes && d.ajoutes.length) bits.push("ajouté : " + d.ajoutes.map(permLib).join(" ; "));
+    if (d.retires && d.retires.length) bits.push("retiré : " + d.retires.map(permLib).join(" ; "));
+    if (d.permissions && !d.ajoutes) bits.push(`${d.permissions.length} droit(s)`);
+    return `<div class="mat-line"><div class="name" style="flex:1"><b>${esc(JOURNAL_LABEL[j.action] || j.action)}${j.cible_label ? " · " + esc(j.cible_label) : ""}</b>
+      <small>${esc(dfrt(j.created_at))}${j.par_label ? " · par " + esc(j.par_label) : ""}${bits.length ? " · " + esc(bits.join(", ")) : ""}</small></div></div>`;
+  }
+  async function viewAdminJournal() {
+    const { data } = await sb.from("admin_journal").select("*").order("created_at", { ascending: false }).limit(200);
+    app.innerHTML = topbar("Espace admin") +
+      `<main>${adminTabs("journal")}
+        ${(data || []).length ? `<div class="card">${data.map(journalLine).join("")}</div>` : `<div class="card"><div class="sub">Aucune action enregistrée pour l'instant. Les créations, modifications, changements de mot de passe et suppressions de comptes apparaîtront ici.</div></div>`}
+      </main>`;
+  }
+
+  async function viewAdminReglages() {
     const [users, compta, recapEmails, recapFreq, aValider, adminTags, curMap, typeRows] = await Promise.all([
       db.usersList(), db.param("email_compta"), db.param("recap_emails"), db.param("recap_frequence"),
       db.q("clients", (q) => q.eq("sextan_auto", true).order("nom")),
@@ -2443,32 +2857,7 @@ Total : ${eur(total)} HT`;
     app.innerHTML =
       topbar("Espace admin") +
       `<main>
-        <div class="row between" style="margin-top:6px">
-          <div class="section-title" style="margin:0">Comptes (${users.length})${users.some((u) => u.en_attente) ? ` · <span class="badge amber">${users.filter((u) => u.en_attente).length} en attente</span>` : ""}</div>
-          <button class="btn sm" id="u-save-all" disabled>Enregistrer</button>
-        </div>
-        ${users.slice().sort((a, b) => (b.en_attente ? 1 : 0) - (a.en_attente ? 1 : 0)).map((u) => `
-          <div class="card" data-uid="${u.id}" ${u.en_attente ? 'style="border:2px solid #f59e0b"' : ""}>
-            ${u.en_attente ? `<div class="badge amber" style="margin-bottom:6px">Inscription en attente de validation</div>` : ""}
-            <label style="margin-top:0">Nom${u.id === state.user.id ? " (toi)" : ""}</label>
-            <input class="u-nom" value="${esc(u.nom || "")}" placeholder="Nom du membre" />
-            <div class="field-row" style="margin-top:8px">
-              <div><label style="margin-top:0">Rôle</label>
-                <select class="u-role">
-                  <option value="livreur" ${(u.role !== "admin" && u.role !== "preparateur") ? "selected" : ""}>Livreur</option>
-                  <option value="preparateur" ${u.role === "preparateur" ? "selected" : ""}>Préparateur</option>
-                  <option value="admin" ${u.role === "admin" ? "selected" : ""}>Administrateur</option>
-                </select></div>
-              <div><label style="margin-top:0">Accès</label>
-                <select class="u-actif">
-                  ${u.en_attente ? `<option value="attente" selected>En attente</option>` : ""}
-                  <option value="1" ${!u.en_attente && u.actif !== false ? "selected" : ""}>Actif</option>
-                  <option value="0" ${!u.en_attente && u.actif === false ? "selected" : ""}>Désactivé</option>
-                </select></div>
-            </div>
-            ${u.id === state.user.id ? "" : `<button class="btn ghost block u-del" data-uid="${u.id}" data-nom="${esc(u.nom || "ce membre")}" style="margin-top:8px;color:var(--danger)">🗑 Supprimer le compte</button>`}
-          </div>`).join("")}
-        <div class="card"><div class="sub">Un désactivé garde son compte mais ne peut plus se connecter. « Supprimer le compte » l'efface définitivement (connexion + profil) — action irréversible. La création d'un compte se fait par la personne elle-même (écran de connexion → « Créer un compte »). Le changement de mot de passe/e-mail passe par la console Supabase.</div></div>
+        ${adminTabs("reglages")}
         <div class="section-title">Clients importés de Sextan à valider${aValider.length ? ` (${aValider.length})` : ""}</div>
         ${aValider.length ? aValider.map((c) => `
           <div class="card"><div class="row between">
@@ -2512,62 +2901,6 @@ Total : ${eur(total)} HT`;
             : `<div class="sub">Les types apparaîtront ici dès que des prestations Sextan seront synchronisées avec leur type. (Sinon, ça se remplit tout seul au prochain import.)</div>`}
         </div>
       </main>`;
-    // Un seul bouton « Enregistrer » en haut : il s'active dès qu'un compte est modifié
-    // et enregistre tous les comptes modifiés d'un coup.
-    const dirty = new Set();
-    const saveAll = $("#u-save-all");
-    $$("[data-uid]").forEach((card) => {
-      if (!card.querySelector(".u-nom")) return;
-      const mark = () => { dirty.add(card.dataset.uid); saveAll.disabled = false; saveAll.textContent = `Enregistrer (${dirty.size})`; };
-      card.querySelectorAll(".u-nom,.u-role,.u-actif").forEach((el) => { el.addEventListener("input", mark); el.addEventListener("change", mark); });
-    });
-    saveAll.onclick = async () => {
-      const rows = [];
-      for (const uid of dirty) {
-        const card = $(`[data-uid="${uid}"]`);
-        const nom = card.querySelector(".u-nom").value.trim();
-        const role = card.querySelector(".u-role").value;
-        const acc = card.querySelector(".u-actif").value;
-        if (uid === state.user.id && role !== "admin") return toast("Tu ne peux pas retirer ton propre rôle admin.", "err");
-        if (uid === state.user.id && acc !== "1") return toast("Tu ne peux pas désactiver ton propre compte.", "err");
-        rows.push({ uid, patch: { nom: nom || null, role, actif: acc === "1", en_attente: acc === "attente" } });
-      }
-      saveAll.disabled = true;
-      for (const r of rows) {
-        const { error } = await sb.from("profiles").update(r.patch).eq("id", r.uid);
-        if (error) { saveAll.disabled = false; return toast(error.message, "err"); }
-      }
-      toast(rows.length > 1 ? `${rows.length} comptes enregistrés ✔` : "Compte enregistré ✔", "ok");
-      render();
-    };
-    $$(".u-del").forEach((b) => {
-      let armed = false;
-      b.onclick = async () => {
-        if (!armed) {
-          armed = true;
-          b.textContent = `Confirmer la suppression de ${b.dataset.nom} ?`;
-          b.classList.remove("ghost"); b.classList.add("danger");
-          setTimeout(() => { if (!armed) return; armed = false; b.textContent = "🗑 Supprimer le compte"; b.classList.add("ghost"); b.classList.remove("danger"); }, 4500);
-          return;
-        }
-        b.disabled = true;
-        try {
-          const { data: sess } = await sb.auth.getSession();
-          const token = sess && sess.session ? sess.session.access_token : "";
-          const res = await fetch(CFG.SUPABASE_URL + "/functions/v1/admin-delete-user", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token, "apikey": CFG.SUPABASE_ANON_KEY },
-            body: JSON.stringify({ user_id: b.dataset.uid }),
-          });
-          const out = await res.json().catch(() => ({}));
-          if (!res.ok || out.error) throw new Error(out.error || ("HTTP " + res.status));
-          toast("Compte supprimé ✔", "ok"); render();
-        } catch (e) {
-          b.disabled = false;
-          toast("Suppression impossible : " + (e.message || e), "err");
-        }
-      };
-    });
     $$(".valider-cli").forEach((b) => b.onclick = async () => {
       b.disabled = true;
       const { error } = await sb.from("clients").update({ sextan_auto: false }).eq("id", b.dataset.id);
@@ -3369,7 +3702,7 @@ Total : ${eur(total)} HT`;
         <input id="search" placeholder="🔍 Rechercher (nom, catégorie, groupe…)" style="margin-bottom:10px" />
         <div id="clist"></div>
       </main>
-      <button class="fab" onclick="location.hash='#/client/new'">＋</button>`;
+      ${can("clients.gerer") ? `<button class="fab" onclick="location.hash='#/client/new'">＋</button>` : ""}`;
 
     let f = "tous", q = "", cat = "";
     const draw = () => {
@@ -3460,8 +3793,11 @@ Total : ${eur(total)} HT`;
         </div>
       </main>`;
 
-    $("#tb-action").onclick = () => go("client/" + id + "/edit");
-    $("#edit").onclick = () => go("client/" + id + "/edit");
+    if (!can("clients.gerer")) { $("#tb-action") && $("#tb-action").remove(); $("#edit") && $("#edit").remove(); }
+    else {
+      $("#tb-action").onclick = () => go("client/" + id + "/edit");
+      $("#edit").onclick = () => go("client/" + id + "/edit");
+    }
     const retardBtn = $("#retard");
     if (retardBtn) retardBtn.onclick = () => go("client/" + id + "/retard");
 
@@ -3809,7 +4145,7 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
           <div class="sub">${esc(state.user.email)} · ${esc(state.profile?.role || "livreur")}</div>
         </div>
         ${profileFormHtml("Ton prénom et l'initiale de ton nom apparaissent sur les statuts que tu valides.")}
-        <button class="btn sec block" onclick="location.hash='#/parametres'">⚙️ Paramètres</button>
+        ${can("admin.reglages") ? `<button class="btn sec block" onclick="location.hash='#/parametres'">⚙️ Paramètres</button>` : ""}
         <button class="btn ghost block" id="logout">Se déconnecter</button>
         <div class="sub" style="text-align:center;margin-top:24px">GreenLoop · v2.7</div>
       </main>`;
@@ -3895,7 +4231,21 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
       await sb.from("profiles").update({ prenom: md.prenom, nom_famille: md.nom_famille }).eq("id", data.user.id);
       prof.prenom = md.prenom; prof.nom_famille = md.nom_famille;
     }
-    // Livreurs / préparateurs : barre du bas orientée terrain
+    // Droits du rôle
+    {
+      const { data: rl } = await sb.from("roles").select("*").eq("code", prof ? prof.role : "").maybeSingle();
+      state.roleRow = rl || null;
+      state.perms = (rl && rl.permissions) || [];
+    }
+    // Barre du bas complète : selon droits (Matériel / Clients seulement si autorisés)
+    if (!isTerrain()) {
+      nav.innerHTML =
+        '<button data-route="prestations"><span class="ico">📋</span>Prestations</button>' +
+        (can("materiel.voir") ? '<button data-route="materiel"><span class="ico">📦</span>Matériel</button>' : "") +
+        (can("clients.voir") ? '<button data-route="clients"><span class="ico">🏢</span>Clients</button>' : "") +
+        '<button data-route="compte"><span class="ico">👤</span>Compte</button>';
+    }
+    // Sans la liste complète : barre du bas orientée terrain
     if (isTerrain()) {
       nav.innerHTML =
         '<button data-route="livrer"><span class="ico">🚚</span>À livrer</button>' +
@@ -3911,7 +4261,7 @@ Total : ${totalPieces} pièce(s), soit ${eur(totalValeur)} HT à facturer.`;
       }
       if (!location.hash || location.hash === "#/prestations") location.hash = "#/livrer";
     }
-    // Onglet Admin (uniquement pour les admins)
+    // Onglet Admin (gestion des comptes ou réglages)
     if (isAdmin() && !$("#nav-admin")) {
       const b = document.createElement("button");
       b.id = "nav-admin";
